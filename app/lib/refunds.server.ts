@@ -343,8 +343,9 @@ function findRefundToResolve(refundId: number) {
 
 /**
  * Approves a Pending refund request. In one transaction it records the
- * Refunded amount, who approved it and when, and turns the learner's
- * enrollment into a Revoked enrollment. Only admins may approve, and only
+ * Refunded amount, who approved it and when, turns the learner's
+ * enrollment into a Revoked enrollment, and cancels any unclaimed seat codes
+ * on a team purchase. Only admins may approve, and only
  * while the request is still pending — so two admins cannot both approve it.
  */
 export function approveRefund(
@@ -361,7 +362,7 @@ export function approveRefund(
   const resolvedAt = now.toISOString();
   const amount = getRefundedAmount(purchase);
 
-  const refund = db.transaction((tx) => {
+  const result = db.transaction((tx) => {
     // Only a row that is still pending is updated: whoever gets here second
     // updates nothing and is told the request has moved on.
     const approved = tx
@@ -394,14 +395,30 @@ export function approveRefund(
       )
       .run();
 
-    return approved;
+    // A team purchase's unclaimed seat codes go with it. Claimed seats
+    // already belong to the team and are left alone.
+    const cancelledSeats = tx
+      .update(coupons)
+      .set({ cancelledAt: resolvedAt })
+      .where(
+        and(
+          eq(coupons.purchaseId, purchase.id),
+          isNull(coupons.redeemedAt),
+          isNull(coupons.cancelledAt)
+        )
+      )
+      .returning({ id: coupons.id })
+      .all();
+
+    return { approved, seatCodesCancelled: cancelledSeats.length };
   });
 
-  if (!refund) return refuseResolution("not_pending");
+  if (!result) return refuseResolution("not_pending");
 
   return {
     ok: true as const,
-    refund,
+    refund: result.approved,
+    seatCodesCancelled: result.seatCodesCancelled,
     amount,
     learner,
     course,
@@ -569,7 +586,19 @@ export function listRefunds(status: RefundQueueStatus) {
       ) / 3600,
     refundedAmount: getRefundedAmount(purchase),
     ...getRequestPosition(purchase.id, refund.id),
+    ...getTeamSeats(purchase.id),
   }));
+}
+
+// Whether a purchase is a team licence, and how many seat codes it came with.
+function getTeamSeats(purchaseId: number) {
+  const result = db
+    .select({ count: sql<number>`count(*)` })
+    .from(coupons)
+    .where(eq(coupons.purchaseId, purchaseId))
+    .get();
+  const seatCount = result?.count ?? 0;
+  return { teamPurchase: seatCount > 0, seatCount };
 }
 
 /**

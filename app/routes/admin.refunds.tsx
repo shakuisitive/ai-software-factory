@@ -390,6 +390,12 @@ function RefundRequestCard({
             >
               {refundRequest.courseTitle}
             </Link>
+            {refundRequest.teamPurchase && (
+              <div className="mt-1 text-sm text-muted-foreground">
+                Team purchase · {refundRequest.seatCount}{" "}
+                {refundRequest.seatCount === 1 ? "seat" : "seats"}
+              </div>
+            )}
           </div>
           <div className="text-right">
             <div className="text-lg font-semibold">
