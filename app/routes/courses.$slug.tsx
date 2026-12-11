@@ -49,11 +49,8 @@ import { data, isRouteErrorResponse } from "react-router";
 import { formatDuration, formatPrice } from "~/lib/utils";
 import { renderMarkdown } from "~/lib/markdown.server";
 import { resolveCountry } from "~/lib/country.server";
-import {
-  calculatePppPrice,
-  getCountryTierInfo,
-  getDiscountForCountry,
-} from "~/lib/ppp";
+import { calculatePppPrice, getCountryTierInfo } from "~/lib/ppp";
+import { getRefundedAmount } from "~/lib/refunds";
 import { parseFormData } from "~/lib/validation";
 import { MAX_RATING, MIN_RATING } from "~/lib/ratings";
 import { StarRating, StarRatingInput } from "~/components/star-rating";
@@ -446,7 +443,7 @@ function asDayString(when: Date) {
  */
 function getCancellationOffer(
   userId: number,
-  course: { id: number; price: number }
+  course: { id: number }
 ) {
   const purchase = getPurchaseForCourse(userId, course.id);
 
@@ -486,12 +483,7 @@ function getCancellationOffer(
 
   if (claimedSeat) return null;
 
-  // A purchasing-power price is given back at the price that was paid, not at
-  // the list price of the course.
-  const pppDiscount = getDiscountForCountry(purchase.country);
-  const amount = pppDiscount > 0 ? purchase.amountPaid : course.price;
-
-  return { amount, lastDayInWindow };
+  return { amount: getRefundedAmount(purchase), lastDayInWindow };
 }
 
 const ratingSchema = z.object({
@@ -534,7 +526,6 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     if (enrolled) {
       cancellation = getCancellationOffer(currentUserId, {
         id: course.id,
-        price: courseWithDetails.price,
       });
 
       progress = calculateProgress(currentUserId, course.id, false);
