@@ -106,6 +106,18 @@ describe("getAccess", () => {
     });
   });
 
+  it("leaves the owning instructor able to view content while a learner's refund is pending", async () => {
+    const purchase = enroll();
+    askForRefund(purchase.id, schema.RefundStatus.Requested);
+    signedInUserId = instructorId;
+
+    expect(await getAccess(request, courseId)).toMatchObject({
+      isOwningInstructor: true,
+      lockReason: null,
+      canViewContent: true,
+    });
+  });
+
   it("does not lock an admin out over their own Pending refund request", async () => {
     testDb
       .update(schema.users)

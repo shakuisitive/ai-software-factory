@@ -804,7 +804,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   } | null = null;
   let bestAttempt: { score: number; passed: boolean } | null = null;
 
-  if (quizRecord) {
+  if (quizRecord && !lockReason) {
     const quizData = getQuizWithQuestions(quizRecord.id);
     if (quizData) {
       // Strip isCorrect from options so answers aren't leaked to the client
