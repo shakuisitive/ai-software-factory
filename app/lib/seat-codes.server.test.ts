@@ -129,6 +129,30 @@ describe("claimSeatCode", () => {
     });
   });
 
+  it("cancels every unclaimed seat code when the request is approved", () => {
+    const refund = requestTeamRefund();
+
+    expect(approveRefund(refund.id, adminId, RESOLVED_AT)).toMatchObject({
+      ok: true,
+      seatCodesCancelled: 2,
+    });
+    for (const code of ["SEAT-1", "SEAT-2"]) {
+      expect(claimSeatCode(code, teammateId, "")).toEqual({
+        ok: false,
+        error: "This seat code is no longer valid: its licence was refunded.",
+      });
+    }
+  });
+
+  it("lets a learner whose own enrollment was revoked claim a seat", () => {
+    testDb
+      .insert(schema.enrollments)
+      .values({ userId: teammateId, courseId, revokedAt: RESOLVED_AT.toISOString() })
+      .run();
+
+    expect(claimSeatCode("SEAT-1", teammateId, "")).toMatchObject({ ok: true });
+  });
+
   it("lets seat codes be claimed again after the request is declined", () => {
     const refund = requestTeamRefund();
     declineRefund(refund.id, adminId, "Outside policy.", RESOLVED_AT);

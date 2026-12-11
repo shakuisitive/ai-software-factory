@@ -40,5 +40,9 @@ _Avoid_: Cancelled refund
 What a learner gets back when their **Refund request** is approved: exactly what they paid for the **Purchase**, after any regional discount, never the course's list price.
 _Avoid_: Refund price, list-price refund
 
+**Seat code**:
+One seat on a team **Purchase**, shared as a code a teammate claims to enroll. Seat codes can't be claimed while their **Purchase** has a **Pending refund request**; an **Approved refund** cancels every unclaimed one. Stored as a row in the `coupons` table.
+_Avoid_: Coupon (outside the code)
+
 **Chargeback**:
 A payment dispute the cardholder raises with their bank, not with Cadence. Not the same as a **Refund request**.

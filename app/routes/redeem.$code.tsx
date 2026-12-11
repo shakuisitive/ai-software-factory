@@ -21,14 +21,13 @@ import { db } from "~/db";
 import { courses } from "~/db/schema";
 import { eq } from "drizzle-orm";
 import {
-  CANCELLED_MESSAGE,
-  UNDER_REVIEW_MESSAGE,
   claimSeatCode,
   getPurchaseCountry,
   getSeatCode,
-  isPurchaseUnderReview,
-  isUserEnrolled,
 } from "~/lib/seat-codes.server";
+import { CANCELLED_MESSAGE, UNDER_REVIEW_MESSAGE } from "~/lib/seat-codes";
+import { isUserEnrolled } from "~/lib/access.server";
+import { hasPendingRefundRequest } from "~/lib/refunds.server";
 
 function getCourseById(id: number) {
   return db.select().from(courses).where(eq(courses.id, id)).get();
@@ -73,7 +72,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   const alreadyRedeemed = coupon.redeemedByUserId !== null;
   const cancelled = !alreadyRedeemed && coupon.cancelledAt !== null;
   const underReview =
-    !alreadyRedeemed && !cancelled && isPurchaseUnderReview(coupon.purchaseId);
+    !alreadyRedeemed && !cancelled && hasPendingRefundRequest(coupon.purchaseId);
   const alreadyEnrolled = isUserEnrolled(currentUserId, coupon.courseId);
 
   // Check country mismatch upfront so we can show a clear message

@@ -1,42 +1,12 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "~/db";
-import { coupons, enrollments, purchases, refunds, RefundStatus } from "~/db/schema";
-
-export const UNDER_REVIEW_MESSAGE = "This licence is under review.";
-export const CANCELLED_MESSAGE =
-  "This seat code is no longer valid: its licence was refunded.";
+import { coupons, enrollments, purchases } from "~/db/schema";
+import { isUserEnrolled } from "~/lib/access.server";
+import { hasPendingRefundRequest } from "~/lib/refunds.server";
+import { CANCELLED_MESSAGE, UNDER_REVIEW_MESSAGE } from "~/lib/seat-codes";
 
 export function getSeatCode(code: string) {
   return db.select().from(coupons).where(eq(coupons.code, code)).get();
-}
-
-export function isUserEnrolled(userId: number, courseId: number) {
-  const existing = db
-    .select({ id: enrollments.id })
-    .from(enrollments)
-    .where(
-      and(eq(enrollments.userId, userId), eq(enrollments.courseId, courseId))
-    )
-    .get();
-  return existing !== undefined;
-}
-
-/**
- * Whether the Purchase behind a seat code has a Pending refund request. Its
- * seat codes can't be claimed until the request is resolved.
- */
-export function isPurchaseUnderReview(purchaseId: number) {
-  const pending = db
-    .select({ id: refunds.id })
-    .from(refunds)
-    .where(
-      and(
-        eq(refunds.purchaseId, purchaseId),
-        eq(refunds.status, RefundStatus.Requested)
-      )
-    )
-    .get();
-  return pending !== undefined;
 }
 
 export function getPurchaseCountry(purchaseId: number) {
@@ -70,7 +40,9 @@ export function claimSeatCode(
     return { ok: false, error: CANCELLED_MESSAGE };
   }
 
-  if (isPurchaseUnderReview(coupon.purchaseId)) {
+  // Seat codes can't be claimed while their Purchase has a Pending refund
+  // request.
+  if (hasPendingRefundRequest(coupon.purchaseId)) {
     return { ok: false, error: UNDER_REVIEW_MESSAGE };
   }
 

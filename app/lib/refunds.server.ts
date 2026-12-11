@@ -80,6 +80,11 @@ function hasRefundRequestWithStatus(purchaseId: number, status: RefundStatus) {
   return found !== undefined;
 }
 
+/** Whether this Purchase has a Pending refund request. */
+export function hasPendingRefundRequest(purchaseId: number) {
+  return hasRefundRequestWithStatus(purchaseId, RefundStatus.Requested);
+}
+
 /**
  * How many Refund requests the purchase has had, counting only up to and
  * including `upToRefundId` when given.
