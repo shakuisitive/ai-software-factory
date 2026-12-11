@@ -55,23 +55,48 @@ describe("analytics config", () => {
     it("splits a round amount into fee and net", () => {
       expect(splitRevenue(10000)).toEqual({
         grossCents: 10000,
+        refundedCents: 0,
+        revenueCents: 10000,
         feeCents: 2000,
         netCents: 8000,
       });
     });
 
-    it("keeps fee and net adding up to gross when the split is fractional", () => {
+    it("keeps fee and net adding up to revenue when the split is fractional", () => {
       // Half a cent each way — the amounts where rounding both figures
       // independently leaves the page a cent short.
-      for (const gross of [1, 3, 7, 3333, 99_999]) {
-        const { feeCents, netCents } = splitRevenue(gross);
-        expect(feeCents + netCents).toBe(gross);
+      for (const revenue of [1, 3, 7, 3333, 99_999]) {
+        const { feeCents, netCents } = splitRevenue(revenue + 500, 500);
+        expect(feeCents + netCents).toBe(revenue);
       }
     });
 
     it("splits zero into zeroes", () => {
       expect(splitRevenue(0)).toEqual({
         grossCents: 0,
+        refundedCents: 0,
+        revenueCents: 0,
+        feeCents: 0,
+        netCents: 0,
+      });
+    });
+
+    it("takes the platform fee only on revenue left after approved refunds", () => {
+      // $100 sold, $40 refunded: the platform keeps no cut of the $40.
+      expect(splitRevenue(10000, 4000)).toEqual({
+        grossCents: 10000,
+        refundedCents: 4000,
+        revenueCents: 6000,
+        feeCents: 1200,
+        netCents: 4800,
+      });
+    });
+
+    it("leaves nothing to split when everything was refunded", () => {
+      expect(splitRevenue(5000, 5000)).toEqual({
+        grossCents: 5000,
+        refundedCents: 5000,
+        revenueCents: 0,
         feeCents: 0,
         netCents: 0,
       });

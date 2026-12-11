@@ -92,12 +92,21 @@ export function formatBucket(bucket: string): string {
 }
 
 /**
- * Splits gross revenue into the platform's fee and the instructor's net.
+ * Walks gross sales down to what the instructor keeps: gross minus
+ * **Approved refunds** is revenue, and the platform's fee is taken on revenue
+ * only — the platform keeps no cut of money that went back to a learner.
  *
- * Net is gross minus the rounded fee rather than a second independent
- * rounding, so the three figures always add up on screen.
+ * Net is revenue minus the rounded fee rather than a second independent
+ * rounding, so the figures always add up on screen.
  */
-export function splitRevenue(grossCents: number) {
-  const feeCents = Math.round(grossCents * PLATFORM_FEE_RATE);
-  return { grossCents, feeCents, netCents: grossCents - feeCents };
+export function splitRevenue(grossCents: number, refundedCents = 0) {
+  const revenueCents = grossCents - refundedCents;
+  const feeCents = Math.round(revenueCents * PLATFORM_FEE_RATE);
+  return {
+    grossCents,
+    refundedCents,
+    revenueCents,
+    feeCents,
+    netCents: revenueCents - feeCents,
+  };
 }
