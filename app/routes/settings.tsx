@@ -21,7 +21,7 @@ import {
 import { AlertTriangle } from "lucide-react";
 import { data, isRouteErrorResponse, Link } from "react-router";
 import { db } from "~/db";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { formatPrice } from "~/lib/utils";
 
 const settingsSchema = z.object({
@@ -55,14 +55,17 @@ export async function loader({ request }: Route.LoaderArgs) {
     throw data("User not found.", { status: 404 });
   }
 
-  const requestedRefunds = db
+  const refundRequests = db
     .select({
       id: refunds.id,
+      status: refunds.status,
       courseTitle: courses.title,
       courseSlug: courses.slug,
       amountPaid: purchases.amountPaid,
+      amountRefunded: refunds.amountRefunded,
       reason: refunds.reason,
       requestedAt: refunds.requestedAt,
+      resolvedAt: refunds.resolvedAt,
     })
     .from(refunds)
     .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
@@ -70,9 +73,10 @@ export async function loader({ request }: Route.LoaderArgs) {
     .where(
       and(
         eq(purchases.userId, currentUserId),
-        eq(refunds.status, RefundStatus.Requested)
+        inArray(refunds.status, [RefundStatus.Requested, RefundStatus.Approved])
       )
     )
+    .orderBy(desc(refunds.requestedAt))
     .all();
 
   return {
@@ -83,7 +87,7 @@ export async function loader({ request }: Route.LoaderArgs) {
       bio: currentUser.bio,
       role: currentUser.role,
     },
-    requestedRefunds,
+    refundRequests,
   };
 }
 
@@ -122,7 +126,10 @@ export async function action({ request }: Route.ActionArgs) {
 }
 
 export default function Settings({ loaderData }: Route.ComponentProps) {
-  const { user, requestedRefunds } = loaderData;
+  const { user, refundRequests } = loaderData;
+  const pendingCount = refundRequests.filter(
+    (refundRequest) => refundRequest.status === RefundStatus.Requested
+  ).length;
   const fetcher = useFetcher();
   const nameInputRef = useRef<HTMLInputElement>(null);
 
@@ -209,18 +216,20 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
         </CardContent>
       </Card>
 
-      {requestedRefunds.length > 0 && (
+      {refundRequests.length > 0 && (
         <Card className="mt-8 max-w-md">
           <CardHeader>
             <h2 className="text-lg font-semibold">Refund requests</h2>
-            <p className="text-sm text-muted-foreground">
-              {requestedRefunds.length === 1
-                ? "One refund request is waiting on us."
-                : `${requestedRefunds.length} refund requests are waiting on us.`}
-            </p>
+            {pendingCount > 0 && (
+              <p className="text-sm text-muted-foreground">
+                {pendingCount === 1
+                  ? "One refund request is waiting on us."
+                  : `${pendingCount} refund requests are waiting on us.`}
+              </p>
+            )}
           </CardHeader>
           <CardContent className="space-y-4">
-            {requestedRefunds.map((refundRequest) => (
+            {refundRequests.map((refundRequest) => (
               <div key={refundRequest.id} className="rounded-md border p-3">
                 <div className="flex items-start justify-between gap-3">
                   <Link
@@ -229,13 +238,31 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
                   >
                     {refundRequest.courseTitle}
                   </Link>
-                  <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
-                    Refund requested
-                  </span>
+                  {refundRequest.status === RefundStatus.Approved ? (
+                    <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300">
+                      Refund approved
+                    </span>
+                  ) : (
+                    <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
+                      Refund requested
+                    </span>
+                  )}
                 </div>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {formatPrice(refundRequest.amountPaid)} · raised{" "}
-                  {new Date(refundRequest.requestedAt).toLocaleDateString()}
+                  {refundRequest.status === RefundStatus.Approved &&
+                  refundRequest.amountRefunded !== null &&
+                  refundRequest.resolvedAt !== null ? (
+                    <>
+                      {formatPrice(refundRequest.amountRefunded)} refunded ·
+                      approved{" "}
+                      {new Date(refundRequest.resolvedAt).toLocaleDateString()}
+                    </>
+                  ) : (
+                    <>
+                      {formatPrice(refundRequest.amountPaid)} · raised{" "}
+                      {new Date(refundRequest.requestedAt).toLocaleDateString()}
+                    </>
+                  )}
                 </p>
                 <p className="mt-2 text-sm">{refundRequest.reason}</p>
               </div>

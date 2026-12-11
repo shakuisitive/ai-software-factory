@@ -1,15 +1,19 @@
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   coupons,
+  courses,
+  enrollments,
   lessonProgress,
   lessons,
   modules,
   purchases,
   refunds,
+  users,
   videoWatchEvents,
   LessonProgressStatus,
   RefundStatus,
+  UserRole,
 } from "~/db/schema";
 import { getRefundedAmount } from "~/lib/refunds";
 
@@ -209,4 +213,151 @@ export function requestRefund(
     .get();
 
   return { ok: true as const, refund, amount: eligibility.amount };
+}
+
+export type RefundResolutionRefusal = "not_admin" | "not_found" | "not_pending";
+
+function isAdmin(userId: number) {
+  const user = db
+    .select({ role: users.role })
+    .from(users)
+    .where(eq(users.id, userId))
+    .get();
+  return user?.role === UserRole.Admin;
+}
+
+function refuseResolution(reason: RefundResolutionRefusal) {
+  return { ok: false as const, reason };
+}
+
+/**
+ * Approves a Pending refund request. In one transaction it records the
+ * Refunded amount, who approved it and when, and turns the learner's
+ * enrollment into a Revoked enrollment. Only admins may approve, and only
+ * while the request is still pending — so two admins cannot both approve it.
+ */
+export function approveRefund(
+  refundId: number,
+  adminUserId: number,
+  now: Date
+) {
+  if (!isAdmin(adminUserId)) return refuseResolution("not_admin");
+
+  const found = db
+    .select({ purchase: purchases, course: courses, learner: users })
+    .from(refunds)
+    .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
+    .innerJoin(courses, eq(purchases.courseId, courses.id))
+    .innerJoin(users, eq(purchases.userId, users.id))
+    .where(eq(refunds.id, refundId))
+    .get();
+
+  if (!found) return refuseResolution("not_found");
+
+  const { purchase, course, learner } = found;
+  const resolvedAt = now.toISOString();
+
+  const refund = db.transaction((tx) => {
+    // Only a row that is still pending is updated: whoever gets here second
+    // updates nothing and is told the request has moved on.
+    const approved = tx
+      .update(refunds)
+      .set({
+        status: RefundStatus.Approved,
+        amountRefunded: getRefundedAmount(purchase),
+        resolvedAt,
+        resolvedByUserId: adminUserId,
+      })
+      .where(
+        and(
+          eq(refunds.id, refundId),
+          eq(refunds.status, RefundStatus.Requested)
+        )
+      )
+      .returning()
+      .get();
+
+    if (!approved) return undefined;
+
+    tx.update(enrollments)
+      .set({ revokedAt: resolvedAt })
+      .where(
+        and(
+          eq(enrollments.userId, purchase.userId),
+          eq(enrollments.courseId, purchase.courseId),
+          isNull(enrollments.revokedAt)
+        )
+      )
+      .run();
+
+    return approved;
+  });
+
+  if (!refund) return refuseResolution("not_pending");
+
+  return {
+    ok: true as const,
+    refund,
+    amount: getRefundedAmount(purchase),
+    learner,
+    course,
+  };
+}
+
+// Whole calendar days between two moments, in the server's local time — the
+// same days the refund window is counted in.
+function calendarDaysBetween(from: Date, to: Date) {
+  const startOfDay = (when: Date) =>
+    Date.UTC(when.getFullYear(), when.getMonth(), when.getDate());
+  return Math.round((startOfDay(to) - startOfDay(from)) / 86_400_000);
+}
+
+/**
+ * Every Pending refund request, oldest first, with what an admin needs to
+ * decide on it.
+ */
+export function listPendingRefunds() {
+  const rows = db
+    .select({
+      refund: refunds,
+      purchase: purchases,
+      learnerName: users.name,
+      learnerEmail: users.email,
+      courseTitle: courses.title,
+      courseSlug: courses.slug,
+    })
+    .from(refunds)
+    .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
+    .innerJoin(courses, eq(purchases.courseId, courses.id))
+    .innerJoin(users, eq(purchases.userId, users.id))
+    .where(eq(refunds.status, RefundStatus.Requested))
+    .orderBy(refunds.requestedAt, refunds.id)
+    .all();
+
+  return rows.map(({ refund, purchase, ...row }) => ({
+    ...row,
+    id: refund.id,
+    reason: refund.reason,
+    requestedAt: refund.requestedAt,
+    daysSincePurchase: calendarDaysBetween(
+      new Date(purchase.createdAt),
+      new Date(refund.requestedAt)
+    ),
+    hoursWatched:
+      getSecondsWatched(
+        purchase.userId,
+        getCourseLessonIds(purchase.courseId)
+      ) / 3600,
+    refundedAmount: getRefundedAmount(purchase),
+  }));
+}
+
+/** How many Pending refund requests are waiting on an admin. */
+export function countPendingRefunds(): number {
+  const result = db
+    .select({ count: sql<number>`count(*)` })
+    .from(refunds)
+    .where(eq(refunds.status, RefundStatus.Requested))
+    .get();
+  return result?.count ?? 0;
 }

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { eq } from "drizzle-orm";
 import * as schema from "~/db/schema";
 import { RefundStatus } from "~/db/schema";
 import { createTestDb, seedBaseData } from "~/test/setup";
@@ -11,7 +12,13 @@ vi.mock("~/db", () => ({
   },
 }));
 
-import { getRefundEligibility, requestRefund } from "./refunds.server";
+import {
+  approveRefund,
+  countPendingRefunds,
+  listPendingRefunds,
+  getRefundEligibility,
+  requestRefund,
+} from "./refunds.server";
 
 // Local-time dates: the 14-day window is counted in the server's calendar days.
 const PURCHASED_AT = new Date(2026, 2, 1, 23, 0);
@@ -227,5 +234,173 @@ describe("lesson-completion limit", () => {
     expect(
       requestRefund(learnerId, courseId, "Finished half of it.", at(2026, 2, 5))
     ).toEqual({ ok: false, reason: "completed_too_much" });
+  });
+});
+
+describe("approveRefund", () => {
+  let adminId: number;
+
+  beforeEach(() => {
+    adminId = testDb
+      .insert(schema.users)
+      .values({
+        name: "Admin",
+        email: "admin@example.com",
+        role: schema.UserRole.Admin,
+      })
+      .returning()
+      .get().id;
+  });
+
+  function enroll() {
+    testDb
+      .insert(schema.enrollments)
+      .values({ userId: learnerId, courseId })
+      .run();
+  }
+
+  function pendingRequest(amountPaid = 4000) {
+    buyCourse(amountPaid);
+    enroll();
+    const result = requestRefund(
+      learnerId,
+      courseId,
+      "Not what I expected.",
+      at(2026, 2, 5)
+    );
+    if (!result.ok) throw new Error(`setup failed: ${result.reason}`);
+    return result.refund;
+  }
+
+  it("approves a pending request, records who and when, and refunds what was paid", () => {
+    const refund = pendingRequest(1450);
+
+    const result = approveRefund(refund.id, adminId, at(2026, 2, 6));
+
+    expect(result).toMatchObject({
+      ok: true,
+      refund: {
+        id: refund.id,
+        status: RefundStatus.Approved,
+        amountRefunded: 1450,
+        resolvedByUserId: adminId,
+        resolvedAt: at(2026, 2, 6).toISOString(),
+      },
+      learner: { email: "test@example.com" },
+      course: { title: "Test Course" },
+    });
+  });
+
+  it("revokes the learner's enrollment instead of deleting it", () => {
+    const refund = pendingRequest();
+
+    approveRefund(refund.id, adminId, at(2026, 2, 6));
+
+    const enrollment = testDb.select().from(schema.enrollments).get();
+    expect(enrollment?.revokedAt).toBe(at(2026, 2, 6).toISOString());
+  });
+
+  it("reports a request that is no longer pending", () => {
+    const refund = pendingRequest();
+    approveRefund(refund.id, adminId, at(2026, 2, 6));
+
+    expect(approveRefund(refund.id, adminId, at(2026, 2, 7))).toEqual({
+      ok: false,
+      reason: "not_pending",
+    });
+  });
+
+  it("refuses students and instructors, even on their own course", () => {
+    const refund = pendingRequest();
+    const instructorId = testDb
+      .select()
+      .from(schema.courses)
+      .get()?.instructorId;
+    if (instructorId === undefined) throw new Error("no instructor");
+
+    for (const userId of [learnerId, instructorId]) {
+      expect(approveRefund(refund.id, userId, at(2026, 2, 6))).toEqual({
+        ok: false,
+        reason: "not_admin",
+      });
+    }
+    expect(
+      getRefundEligibility(learnerId, courseId, at(2026, 2, 6))
+    ).toEqual({ eligible: false, reason: "pending" });
+  });
+});
+
+describe("refund queue", () => {
+  function otherLearnerRequest(email: string, requestedAt: Date) {
+    const otherId = testDb
+      .insert(schema.users)
+      .values({ name: email, email, role: schema.UserRole.Student })
+      .returning()
+      .get().id;
+    const purchase = testDb
+      .insert(schema.purchases)
+      .values({
+        userId: otherId,
+        courseId,
+        amountPaid: 2500,
+        createdAt: PURCHASED_AT.toISOString(),
+      })
+      .returning()
+      .get();
+    return testDb
+      .insert(schema.refunds)
+      .values({
+        purchaseId: purchase.id,
+        reason: `From ${email}`,
+        requestedAt: requestedAt.toISOString(),
+      })
+      .returning()
+      .get();
+  }
+
+  it("lists pending refund requests oldest first, with what an admin needs to decide", () => {
+    buyCourse(4000);
+    watch(lessonIds[0], 1800);
+    watch(lessonIds[1], 3600);
+    requestRefund(learnerId, courseId, "Not what I expected.", at(2026, 2, 5));
+    otherLearnerRequest("early@example.com", at(2026, 2, 3));
+
+    const queue = listPendingRefunds();
+
+    expect(queue.map((row) => row.learnerEmail)).toEqual([
+      "early@example.com",
+      "test@example.com",
+    ]);
+    expect(queue[1]).toMatchObject({
+      learnerName: "Test User",
+      learnerEmail: "test@example.com",
+      courseTitle: "Test Course",
+      reason: "Not what I expected.",
+      requestedAt: at(2026, 2, 5).toISOString(),
+      daysSincePurchase: 4,
+      hoursWatched: 1.5,
+      refundedAmount: 4000,
+    });
+  });
+
+  it("leaves resolved requests out of the queue and the pending count", () => {
+    const resolved = otherLearnerRequest("done@example.com", at(2026, 2, 2));
+    testDb
+      .update(schema.refunds)
+      .set({ status: RefundStatus.Approved })
+      .where(eq(schema.refunds.id, resolved.id))
+      .run();
+    otherLearnerRequest("a@example.com", at(2026, 2, 3));
+    otherLearnerRequest("b@example.com", at(2026, 2, 4));
+
+    expect(listPendingRefunds().map((row) => row.learnerEmail)).toEqual([
+      "a@example.com",
+      "b@example.com",
+    ]);
+    expect(countPendingRefunds()).toBe(2);
+  });
+
+  it("counts nothing when no request is pending", () => {
+    expect(countPendingRefunds()).toBe(0);
   });
 });
