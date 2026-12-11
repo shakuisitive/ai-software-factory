@@ -1,5 +1,5 @@
 import { data } from "react-router";
-import { eq, and } from "drizzle-orm";
+import { eq, and, isNull } from "drizzle-orm";
 import { db } from "~/db";
 import {
   UserRole,
@@ -11,6 +11,7 @@ import {
 import { getCurrentUserId } from "~/lib/session";
 import { resolveCountry } from "~/lib/country.server";
 import { checkPppAccess } from "~/lib/ppp";
+import { findPendingRefundRequest } from "~/lib/refunds.server";
 
 function getUserById(id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
@@ -20,17 +21,22 @@ function getCourseById(id: number) {
   return db.select().from(courses).where(eq(courses.id, id)).get();
 }
 
+// A Revoked enrollment is kept as history but gives no access.
 function findEnrollment(userId: number, courseId: number) {
   return db
     .select()
     .from(enrollments)
     .where(
-      and(eq(enrollments.userId, userId), eq(enrollments.courseId, courseId))
+      and(
+        eq(enrollments.userId, userId),
+        eq(enrollments.courseId, courseId),
+        isNull(enrollments.revokedAt)
+      )
     )
     .get();
 }
 
-function isUserEnrolled(userId: number, courseId: number) {
+export function isUserEnrolled(userId: number, courseId: number) {
   return !!findEnrollment(userId, courseId);
 }
 
@@ -51,6 +57,13 @@ function findPurchase(userId: number, courseId: number) {
 //
 // Uses positional parameters (project convention).
 
+/**
+ * Why an enrolled learner is shut out of the course's content for now:
+ * - `ppp_blocked`: they bought at a regional discount and are in another country.
+ * - `refund_pending`: they have a Pending refund request on the course.
+ */
+export type LockReason = "ppp_blocked" | "refund_pending";
+
 export type Access = {
   userId: number | null;
   user: ReturnType<typeof getUserById>;
@@ -63,9 +76,16 @@ export type Access = {
   pppBlocked: boolean;
   pppBlockedCountry: string | null;
   pppPurchaseCountry: string | null;
+  /** Set when an enrolled learner is locked out. Never set for staff. */
+  lockReason: LockReason | null;
+  /**
+   * The learner's Pending refund request behind a `refund_pending` lock, and
+   * whether they may withdraw it. Never set for staff.
+   */
+  pendingRefund: ReturnType<typeof findPendingRefundRequest>;
   /**
    * May they read the course's content (lesson bodies, comments)?
-   * Staff always can. Students need an enrollment that isn't PPP-blocked.
+   * Staff always can. Students need an enrollment that isn't locked.
    */
   canViewContent: boolean;
 };
@@ -80,6 +100,8 @@ const SIGNED_OUT: Access = {
   pppBlocked: false,
   pppBlockedCountry: null,
   pppPurchaseCountry: null,
+  lockReason: null,
+  pendingRefund: null,
   canViewContent: false,
 };
 
@@ -117,6 +139,18 @@ export async function getAccess(
     );
   }
 
+  // Staff are never locked out of a course they speak for.
+  const pendingRefund =
+    enrolled && !isStaff ? findPendingRefundRequest(userId, courseId) : null;
+  let lockReason: LockReason | null = null;
+  if (enrolled && !isStaff) {
+    if (pendingRefund) {
+      lockReason = "refund_pending";
+    } else if (ppp.blocked) {
+      lockReason = "ppp_blocked";
+    }
+  }
+
   return {
     userId,
     user,
@@ -127,7 +161,9 @@ export async function getAccess(
     pppBlocked: ppp.blocked,
     pppBlockedCountry: ppp.blockedCountry,
     pppPurchaseCountry: ppp.purchaseCountry,
-    canViewContent: isStaff || (enrolled && !ppp.blocked),
+    lockReason,
+    pendingRefund,
+    canViewContent: isStaff || (enrolled && lockReason === null),
   };
 }
 

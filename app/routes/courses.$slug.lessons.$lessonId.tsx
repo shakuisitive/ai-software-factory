@@ -30,6 +30,7 @@ import {
 } from "~/db/schema";
 import { and, asc, desc, eq, or, sql } from "drizzle-orm";
 import { Button } from "~/components/ui/button";
+import { WithdrawRefundButton } from "~/components/withdraw-refund-button";
 import { Card, CardContent } from "~/components/ui/card";
 import {
   AlertTriangle,
@@ -41,6 +42,7 @@ import {
   Clock,
   Github,
   HelpCircle,
+  Lock,
   MapPin,
   PlayCircle,
   ShieldAlert,
@@ -724,12 +726,15 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   const access = await getAccess(request, course.id);
   const currentUserId = access.userId;
   const enrolled = access.enrolled;
+  // A locked learner sees a message instead of the lesson, so nothing about
+  // their visit is recorded and the lesson body is not sent.
+  const { lockReason } = access;
   let lessonStatus: string | null = null;
   let lastWatchPosition = 0;
   let watchProgress = 0;
   let lessonProgressMap: Record<number, string> = {};
 
-  if (currentUserId) {
+  if (currentUserId && !lockReason) {
     if (enrolled) {
       // Mark lesson as in-progress when viewed
       markLessonInProgress(currentUserId, lessonId);
@@ -760,10 +765,9 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     }
   }
 
-  // PPP Access Guard — resolved by getAccess, which treats a blocked user as
+  // Lock guard — resolved by getAccess, which treats a locked learner as
   // having no access to the course's content at all.
-  const { pppBlocked, pppBlockedCountry, pppPurchaseCountry, canViewContent } =
-    access;
+  const { pppBlockedCountry, pppPurchaseCountry, canViewContent } = access;
 
   // Comments are confidential to the course: only people who can read the
   // lesson can read the discussion on it.
@@ -773,9 +777,10 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     : [];
 
   // Render lesson content from Markdown to HTML server-side
-  const contentHtml = lesson.content
-    ? await renderMarkdown(lesson.content)
-    : null;
+  const contentHtml =
+    lesson.content && !lockReason
+      ? await renderMarkdown(lesson.content)
+      : null;
 
   // Build prev/next navigation
   const allLessons = flattenCourseLessons(courseWithDetails);
@@ -800,7 +805,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   } | null = null;
   let bestAttempt: { score: number; passed: boolean } | null = null;
 
-  if (quizRecord) {
+  if (quizRecord && !lockReason) {
     const quizData = getQuizWithQuestions(quizRecord.id);
     if (quizData) {
       // Strip isCorrect from options so answers aren't leaked to the client
@@ -847,7 +852,9 @@ export async function loader({ params, request }: Route.LoaderArgs) {
       id: mod.id,
       title: mod.title,
     },
-    lesson,
+    lesson: lockReason
+      ? { ...lesson, content: null, videoUrl: null, githubRepoUrl: null }
+      : lesson,
     contentHtml,
     lessonStatus,
     enrolled,
@@ -859,7 +866,8 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     lastWatchPosition,
     watchProgress,
     lessonProgressMap,
-    pppBlocked,
+    lockReason,
+    pendingRefund: access.pendingRefund,
     pppBlockedCountry,
     pppPurchaseCountry,
     comments,
@@ -944,6 +952,13 @@ export async function action({ params, request }: Route.ActionArgs) {
     }
   }
 
+  if (intent === "mark-complete" || intent === "submit-quiz") {
+    const { lockReason } = await getAccess(request, course.id);
+    if (lockReason) {
+      throw data("This course is locked for you right now.", { status: 403 });
+    }
+  }
+
   if (intent === "mark-complete") {
     markLessonComplete(currentUserId, lessonId);
     return { success: true };
@@ -1023,7 +1038,8 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
     lastWatchPosition,
     watchProgress,
     lessonProgressMap,
-    pppBlocked,
+    lockReason,
+    pendingRefund,
     pppBlockedCountry,
     pppPurchaseCountry,
     comments,
@@ -1055,7 +1071,34 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
   const quizResult = quizFetcher.data?.quizResult ?? null;
   const isSubmittingQuiz = quizFetcher.state !== "idle";
 
-  if (pppBlocked) {
+  if (lockReason === "refund_pending") {
+    return (
+      <div className="flex min-h-[60vh] items-center justify-center p-6">
+        <div className="max-w-md text-center">
+          <Lock className="mx-auto mb-4 size-16 text-amber-500" />
+          <h1 className="mb-3 text-2xl font-bold">Course locked</h1>
+          <p className="mb-6 text-muted-foreground">
+            You&apos;ve asked for a refund on this course, so it&apos;s locked
+            while we review it.
+          </p>
+          {pendingRefund?.canWithdraw && (
+            <div className="mb-4">
+              <p className="mb-2 text-sm text-muted-foreground">
+                Changed your mind? Withdraw the request to unlock the course
+                straight away.
+              </p>
+              <WithdrawRefundButton refundId={pendingRefund.id} />
+            </div>
+          )}
+          <Link to={`/courses/${course.slug}`}>
+            <Button variant="outline">Back to Course</Button>
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (lockReason === "ppp_blocked") {
     const purchaseCountryName = pppPurchaseCountry
       ? (COUNTRIES.find((c) => c.code === pppPurchaseCountry)?.name ??
         pppPurchaseCountry)

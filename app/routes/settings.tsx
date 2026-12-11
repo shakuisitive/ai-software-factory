@@ -21,8 +21,10 @@ import {
 import { AlertTriangle } from "lucide-react";
 import { data, isRouteErrorResponse, Link } from "react-router";
 import { db } from "~/db";
-import { and, eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { formatPrice } from "~/lib/utils";
+import { getRequestPosition } from "~/lib/refunds.server";
+import { WithdrawRefundButton } from "~/components/withdraw-refund-button";
 
 const settingsSchema = z.object({
   name: z.string().trim().min(1, "Name cannot be empty."),
@@ -55,25 +57,34 @@ export async function loader({ request }: Route.LoaderArgs) {
     throw data("User not found.", { status: 404 });
   }
 
-  const pendingChargebacks = db
+  const refundRows = db
     .select({
       id: refunds.id,
+      purchaseId: refunds.purchaseId,
+      status: refunds.status,
       courseTitle: courses.title,
       courseSlug: courses.slug,
       amountPaid: purchases.amountPaid,
+      amountRefunded: refunds.amountRefunded,
       reason: refunds.reason,
       requestedAt: refunds.requestedAt,
+      resolvedAt: refunds.resolvedAt,
+      declineReason: refunds.declineReason,
     })
     .from(refunds)
     .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
     .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .where(
-      and(
-        eq(purchases.userId, currentUserId),
-        eq(refunds.status, RefundStatus.Requested)
-      )
-    )
+    .where(eq(purchases.userId, currentUserId))
+    .orderBy(desc(refunds.requestedAt))
     .all();
+
+  // Only a first Pending refund request can be withdrawn.
+  const refundRequests = refundRows.map(({ purchaseId, ...refundRequest }) => ({
+    ...refundRequest,
+    canWithdraw:
+      refundRequest.status === RefundStatus.Requested &&
+      !getRequestPosition(purchaseId, refundRequest.id).final,
+  }));
 
   return {
     user: {
@@ -83,7 +94,7 @@ export async function loader({ request }: Route.LoaderArgs) {
       bio: currentUser.bio,
       role: currentUser.role,
     },
-    pendingChargebacks,
+    refundRequests,
   };
 }
 
@@ -122,7 +133,10 @@ export async function action({ request }: Route.ActionArgs) {
 }
 
 export default function Settings({ loaderData }: Route.ComponentProps) {
-  const { user, pendingChargebacks } = loaderData;
+  const { user, refundRequests } = loaderData;
+  const pendingCount = refundRequests.filter(
+    (refundRequest) => refundRequest.status === RefundStatus.Requested
+  ).length;
   const fetcher = useFetcher();
   const nameInputRef = useRef<HTMLInputElement>(null);
 
@@ -209,35 +223,100 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
         </CardContent>
       </Card>
 
-      {pendingChargebacks.length > 0 && (
+      {refundRequests.length > 0 && (
         <Card className="mt-8 max-w-md">
           <CardHeader>
-            <h2 className="text-lg font-semibold">Pending Chargeback</h2>
-            <p className="text-sm text-muted-foreground">
-              {pendingChargebacks.length === 1
-                ? "One chargeback is waiting on us."
-                : `${pendingChargebacks.length} chargebacks are waiting on us.`}
-            </p>
+            <h2 className="text-lg font-semibold">Refund requests</h2>
+            {pendingCount > 0 && (
+              <p className="text-sm text-muted-foreground">
+                {pendingCount === 1
+                  ? "One refund request is waiting on us."
+                  : `${pendingCount} refund requests are waiting on us.`}
+              </p>
+            )}
           </CardHeader>
           <CardContent className="space-y-4">
-            {pendingChargebacks.map((chargeback) => (
-              <div key={chargeback.id} className="rounded-md border p-3">
+            {refundRequests.map((refundRequest) => (
+              <div key={refundRequest.id} className="rounded-md border p-3">
                 <div className="flex items-start justify-between gap-3">
                   <Link
-                    to={`/courses/${chargeback.courseSlug}`}
+                    to={`/courses/${refundRequest.courseSlug}`}
                     className="font-medium hover:underline"
                   >
-                    {chargeback.courseTitle}
+                    {refundRequest.courseTitle}
                   </Link>
-                  <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
-                    Pending Chargeback
-                  </span>
+                  {refundRequest.status === RefundStatus.Approved ? (
+                    <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300">
+                      Refund approved
+                    </span>
+                  ) : refundRequest.status === RefundStatus.Declined ? (
+                    <span className="shrink-0 rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-medium text-red-800 dark:bg-red-900/30 dark:text-red-300">
+                      Refund declined
+                    </span>
+                  ) : refundRequest.status === RefundStatus.Withdrawn ? (
+                    <span className="shrink-0 rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+                      Withdrawn
+                    </span>
+                  ) : (
+                    <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
+                      Refund requested
+                    </span>
+                  )}
                 </div>
                 <p className="mt-1 text-sm text-muted-foreground">
-                  {formatPrice(chargeback.amountPaid)} · raised{" "}
-                  {new Date(chargeback.requestedAt).toLocaleDateString()}
+                  {refundRequest.status === RefundStatus.Approved &&
+                  refundRequest.amountRefunded !== null &&
+                  refundRequest.resolvedAt !== null ? (
+                    <>
+                      {formatPrice(refundRequest.amountRefunded)} refunded ·
+                      approved{" "}
+                      {new Date(refundRequest.resolvedAt).toLocaleDateString()}
+                    </>
+                  ) : refundRequest.status === RefundStatus.Declined &&
+                    refundRequest.resolvedAt !== null ? (
+                    <>
+                      Declined{" "}
+                      {new Date(refundRequest.resolvedAt).toLocaleDateString()}{" "}
+                      · you keep the course
+                    </>
+                  ) : refundRequest.status === RefundStatus.Withdrawn &&
+                    refundRequest.resolvedAt !== null ? (
+                    <>
+                      You withdrew it{" "}
+                      {new Date(refundRequest.resolvedAt).toLocaleDateString()}
+                    </>
+                  ) : (
+                    <>
+                      {formatPrice(refundRequest.amountPaid)} · raised{" "}
+                      {new Date(refundRequest.requestedAt).toLocaleDateString()}
+                    </>
+                  )}
                 </p>
-                <p className="mt-2 text-sm">{chargeback.reason}</p>
+                <p className="mt-2 text-sm">{refundRequest.reason}</p>
+                {refundRequest.status === RefundStatus.Declined &&
+                  refundRequest.declineReason && (
+                    <div className="mt-3 rounded-md bg-muted/50 p-2.5 text-sm">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        Why we declined it
+                      </p>
+                      <p className="mt-1 whitespace-pre-wrap">
+                        {refundRequest.declineReason}
+                      </p>
+                    </div>
+                  )}
+                {refundRequest.canWithdraw && (
+                  <WithdrawRefundButton
+                    refundId={refundRequest.id}
+                    className="mt-3"
+                  />
+                )}
+                {refundRequest.status === RefundStatus.Requested &&
+                  !refundRequest.canWithdraw && (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      This is your final refund request, so it can&apos;t be
+                      withdrawn.
+                    </p>
+                  )}
               </div>
             ))}
           </CardContent>
