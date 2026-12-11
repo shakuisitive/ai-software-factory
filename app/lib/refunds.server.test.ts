@@ -15,7 +15,8 @@ vi.mock("~/db", () => ({
 import {
   approveRefund,
   countPendingRefunds,
-  listPendingRefunds,
+  declineRefund,
+  listRefunds,
   getRefundEligibility,
   requestRefund,
 } from "./refunds.server";
@@ -237,40 +238,44 @@ describe("lesson-completion limit", () => {
   });
 });
 
+function createAdmin() {
+  return testDb
+    .insert(schema.users)
+    .values({
+      name: "Admin",
+      email: "admin@example.com",
+      role: schema.UserRole.Admin,
+    })
+    .returning()
+    .get().id;
+}
+
+function enroll() {
+  testDb
+    .insert(schema.enrollments)
+    .values({ userId: learnerId, courseId })
+    .run();
+}
+
+function pendingRequest(amountPaid = 4000) {
+  buyCourse(amountPaid);
+  enroll();
+  const result = requestRefund(
+    learnerId,
+    courseId,
+    "Not what I expected.",
+    at(2026, 2, 5)
+  );
+  if (!result.ok) throw new Error(`setup failed: ${result.reason}`);
+  return result.refund;
+}
+
 describe("approveRefund", () => {
   let adminId: number;
 
   beforeEach(() => {
-    adminId = testDb
-      .insert(schema.users)
-      .values({
-        name: "Admin",
-        email: "admin@example.com",
-        role: schema.UserRole.Admin,
-      })
-      .returning()
-      .get().id;
+    adminId = createAdmin();
   });
-
-  function enroll() {
-    testDb
-      .insert(schema.enrollments)
-      .values({ userId: learnerId, courseId })
-      .run();
-  }
-
-  function pendingRequest(amountPaid = 4000) {
-    buyCourse(amountPaid);
-    enroll();
-    const result = requestRefund(
-      learnerId,
-      courseId,
-      "Not what I expected.",
-      at(2026, 2, 5)
-    );
-    if (!result.ok) throw new Error(`setup failed: ${result.reason}`);
-    return result.refund;
-  }
 
   it("approves a pending request, records who and when, and refunds what was paid", () => {
     const refund = pendingRequest(1450);
@@ -330,6 +335,75 @@ describe("approveRefund", () => {
   });
 });
 
+describe("declineRefund", () => {
+  let adminId: number;
+
+  beforeEach(() => {
+    adminId = createAdmin();
+  });
+
+  it("declines a pending request, recording the decline reason, who and when", () => {
+    const refund = pendingRequest();
+
+    const result = declineRefund(
+      refund.id,
+      adminId,
+      "You have finished most of the course.",
+      at(2026, 2, 6)
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      refund: {
+        id: refund.id,
+        status: RefundStatus.Declined,
+        declineReason: "You have finished most of the course.",
+        amountRefunded: null,
+        resolvedByUserId: adminId,
+        resolvedAt: at(2026, 2, 6).toISOString(),
+      },
+      learner: { email: "test@example.com" },
+      course: { title: "Test Course" },
+    });
+    const enrollment = testDb.select().from(schema.enrollments).get();
+    expect(enrollment?.revokedAt).toBeNull();
+  });
+
+  it("refuses a decline without a decline reason and leaves the request pending", () => {
+    const refund = pendingRequest();
+
+    for (const declineReason of ["", "   "]) {
+      expect(
+        declineRefund(refund.id, adminId, declineReason, at(2026, 2, 6))
+      ).toEqual({ ok: false, reason: "missing_decline_reason" });
+    }
+    expect(
+      getRefundEligibility(learnerId, courseId, at(2026, 2, 6))
+    ).toEqual({ eligible: false, reason: "pending" });
+  });
+
+  it("is final: that purchase can never get another refund request", () => {
+    const refund = pendingRequest();
+    declineRefund(refund.id, adminId, "Too late, sorry.", at(2026, 2, 6));
+
+    expect(
+      getRefundEligibility(learnerId, courseId, at(2026, 2, 7))
+    ).toEqual({ eligible: false, reason: "declined" });
+    expect(
+      requestRefund(learnerId, courseId, "Please reconsider.", at(2026, 2, 7))
+    ).toEqual({ ok: false, reason: "declined" });
+  });
+
+  it("reports a request that is no longer pending", () => {
+    const refund = pendingRequest();
+    approveRefund(refund.id, adminId, at(2026, 2, 6));
+
+    expect(
+      declineRefund(refund.id, adminId, "Too late, sorry.", at(2026, 2, 7))
+    ).toEqual({ ok: false, reason: "not_pending" });
+  });
+});
+
 describe("refund queue", () => {
   function otherLearnerRequest(email: string, requestedAt: Date) {
     const otherId = testDb
@@ -358,6 +432,42 @@ describe("refund queue", () => {
       .get();
   }
 
+  it("filters by status, listing resolved requests most recently resolved first, with their outcome", () => {
+    const adminId = createAdmin();
+    otherLearnerRequest("pending@example.com", at(2026, 2, 2));
+    const approved = otherLearnerRequest("approved@example.com", at(2026, 2, 2));
+    const firstDeclined = otherLearnerRequest("first@example.com", at(2026, 2, 3));
+    const lastDeclined = otherLearnerRequest("last@example.com", at(2026, 2, 2));
+    approveRefund(approved.id, adminId, at(2026, 2, 6));
+    declineRefund(firstDeclined.id, adminId, "Outside policy.", at(2026, 2, 7));
+    declineRefund(lastDeclined.id, adminId, "Course completed.", at(2026, 2, 8));
+
+    const declined = listRefunds(RefundStatus.Declined);
+    expect(declined.map((row) => row.learnerEmail)).toEqual([
+      "last@example.com",
+      "first@example.com",
+    ]);
+    expect(declined[0]).toMatchObject({
+      status: RefundStatus.Declined,
+      declineReason: "Course completed.",
+      resolvedAt: at(2026, 2, 8).toISOString(),
+      resolverName: "Admin",
+      amountRefunded: null,
+    });
+
+    expect(listRefunds(RefundStatus.Approved)).toMatchObject([
+      {
+        learnerEmail: "approved@example.com",
+        status: RefundStatus.Approved,
+        amountRefunded: 2500,
+        resolverName: "Admin",
+      },
+    ]);
+    expect(
+      listRefunds(RefundStatus.Requested).map((row) => row.learnerEmail)
+    ).toEqual(["pending@example.com"]);
+  });
+
   it("lists pending refund requests oldest first, with what an admin needs to decide", () => {
     buyCourse(4000);
     watch(lessonIds[0], 1800);
@@ -365,7 +475,7 @@ describe("refund queue", () => {
     requestRefund(learnerId, courseId, "Not what I expected.", at(2026, 2, 5));
     otherLearnerRequest("early@example.com", at(2026, 2, 3));
 
-    const queue = listPendingRefunds();
+    const queue = listRefunds(RefundStatus.Requested);
 
     expect(queue.map((row) => row.learnerEmail)).toEqual([
       "early@example.com",
@@ -393,7 +503,7 @@ describe("refund queue", () => {
     otherLearnerRequest("a@example.com", at(2026, 2, 3));
     otherLearnerRequest("b@example.com", at(2026, 2, 4));
 
-    expect(listPendingRefunds().map((row) => row.learnerEmail)).toEqual([
+    expect(listRefunds(RefundStatus.Requested).map((row) => row.learnerEmail)).toEqual([
       "a@example.com",
       "b@example.com",
     ]);

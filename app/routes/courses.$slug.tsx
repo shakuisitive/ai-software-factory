@@ -351,14 +351,21 @@ function rateCourse(userId: number, courseId: number, rating: number) {
 }
 
 /**
- * What the learner is offered if they want their money back, or null if they
- * cannot send a Refund request for this course right now.
+ * What the learner is offered if they want their money back. A Declined
+ * refund gets an explanation, since the option the learner used before has
+ * gone for good. Otherwise null if they cannot send a Refund request for this
+ * course right now.
  */
 function getRefundOffer(userId: number, courseId: number) {
   const eligibility = getRefundEligibility(userId, courseId, new Date());
-  if (!eligibility.eligible) return null;
+  if (!eligibility.eligible) {
+    return eligibility.reason === "declined"
+      ? { kind: "declined" as const }
+      : null;
+  }
 
   return {
+    kind: "available" as const,
     amount: eligibility.amount,
     lastDayInWindow: eligibility.lastDayInWindow,
   };
@@ -783,12 +790,13 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
                     </Button>
                   </Link>
                   <RateCourse userRating={userRating} />
-                  {refundOffer && (
+                  {refundOffer?.kind === "available" && (
                     <RequestRefund
                       slug={course.slug}
                       amount={refundOffer.amount}
                     />
                   )}
+                  {refundOffer?.kind === "declined" && <RefundDeclined />}
                 </>
               ) : (
                 enrollButton
@@ -856,6 +864,19 @@ function RateCourse({ userRating }: { userRating: number | null }) {
           Click a star to change your rating.
         </p>
       )}
+    </div>
+  );
+}
+
+function RefundDeclined() {
+  return (
+    <div className="border-t pt-4 text-xs text-muted-foreground">
+      We declined your refund request for this course, so this purchase cannot
+      be refunded. You keep the course.{" "}
+      <Link to="/settings" className="underline hover:text-foreground">
+        See why in your settings
+      </Link>
+      .
     </div>
   );
 }

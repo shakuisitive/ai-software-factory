@@ -36,6 +36,11 @@ const refusals: Record<RefundRefusal, { message: string; status: number }> = {
     message: "You already have a refund request open on this purchase.",
     status: 409,
   },
+  declined: {
+    message:
+      "Your refund request for this purchase was declined, and a declined refund is final.",
+    status: 403,
+  },
   claimed_seat: {
     message: "A claimed team seat cannot be refunded.",
     status: 403,

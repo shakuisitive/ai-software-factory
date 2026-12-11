@@ -66,6 +66,7 @@ export async function loader({ request }: Route.LoaderArgs) {
       reason: refunds.reason,
       requestedAt: refunds.requestedAt,
       resolvedAt: refunds.resolvedAt,
+      declineReason: refunds.declineReason,
     })
     .from(refunds)
     .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
@@ -73,7 +74,11 @@ export async function loader({ request }: Route.LoaderArgs) {
     .where(
       and(
         eq(purchases.userId, currentUserId),
-        inArray(refunds.status, [RefundStatus.Requested, RefundStatus.Approved])
+        inArray(refunds.status, [
+          RefundStatus.Requested,
+          RefundStatus.Approved,
+          RefundStatus.Declined,
+        ])
       )
     )
     .orderBy(desc(refunds.requestedAt))
@@ -242,6 +247,10 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
                     <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-300">
                       Refund approved
                     </span>
+                  ) : refundRequest.status === RefundStatus.Declined ? (
+                    <span className="shrink-0 rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-medium text-red-800 dark:bg-red-900/30 dark:text-red-300">
+                      Refund declined
+                    </span>
                   ) : (
                     <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
                       Refund requested
@@ -257,6 +266,13 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
                       approved{" "}
                       {new Date(refundRequest.resolvedAt).toLocaleDateString()}
                     </>
+                  ) : refundRequest.status === RefundStatus.Declined &&
+                    refundRequest.resolvedAt !== null ? (
+                    <>
+                      Declined{" "}
+                      {new Date(refundRequest.resolvedAt).toLocaleDateString()}{" "}
+                      · you keep the course
+                    </>
                   ) : (
                     <>
                       {formatPrice(refundRequest.amountPaid)} · raised{" "}
@@ -265,6 +281,17 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
                   )}
                 </p>
                 <p className="mt-2 text-sm">{refundRequest.reason}</p>
+                {refundRequest.status === RefundStatus.Declined &&
+                  refundRequest.declineReason && (
+                    <div className="mt-3 rounded-md bg-muted/50 p-2.5 text-sm">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        Why we declined it
+                      </p>
+                      <p className="mt-1 whitespace-pre-wrap">
+                        {refundRequest.declineReason}
+                      </p>
+                    </div>
+                  )}
               </div>
             ))}
           </CardContent>

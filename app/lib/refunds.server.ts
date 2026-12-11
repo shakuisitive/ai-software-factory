@@ -1,4 +1,5 @@
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import { db } from "~/db";
 import {
   coupons,
@@ -25,6 +26,7 @@ const REFUND_COMPLETION_LIMIT = 0.5;
 export type RefundRefusal =
   | "not_bought"
   | "pending"
+  | "declined"
   | "claimed_seat"
   | "window_closed"
   | "completed_too_much"
@@ -51,18 +53,13 @@ function getLatestPurchase(userId: number, courseId: number) {
     .get();
 }
 
-function hasPendingRefundRequest(purchaseId: number) {
-  const pending = db
+function hasRefundRequestWithStatus(purchaseId: number, status: RefundStatus) {
+  const found = db
     .select({ id: refunds.id })
     .from(refunds)
-    .where(
-      and(
-        eq(refunds.purchaseId, purchaseId),
-        eq(refunds.status, RefundStatus.Requested)
-      )
-    )
+    .where(and(eq(refunds.purchaseId, purchaseId), eq(refunds.status, status)))
     .get();
-  return pending !== undefined;
+  return found !== undefined;
 }
 
 // A seat that came out of a team licence, and has been claimed, belongs to
@@ -155,8 +152,13 @@ export function getRefundEligibility(
   const purchase = getLatestPurchase(userId, courseId);
   if (!purchase) return { eligible: false, reason: "not_bought" };
 
-  if (hasPendingRefundRequest(purchase.id)) {
+  if (hasRefundRequestWithStatus(purchase.id, RefundStatus.Requested)) {
     return { eligible: false, reason: "pending" };
+  }
+
+  // A Declined refund is final for that Purchase.
+  if (hasRefundRequestWithStatus(purchase.id, RefundStatus.Declined)) {
+    return { eligible: false, reason: "declined" };
   }
 
   if (hasClaimedSeat(purchase.id)) {
@@ -215,7 +217,11 @@ export function requestRefund(
   return { ok: true as const, refund, amount: eligibility.amount };
 }
 
-export type RefundResolutionRefusal = "not_admin" | "not_found" | "not_pending";
+export type RefundResolutionRefusal =
+  | "not_admin"
+  | "not_found"
+  | "not_pending"
+  | "missing_decline_reason";
 
 function isAdmin(userId: number) {
   const user = db
@@ -228,6 +234,19 @@ function isAdmin(userId: number) {
 
 function refuseResolution(reason: RefundResolutionRefusal) {
   return { ok: false as const, reason };
+}
+
+// The purchase behind a Refund request, with the course and learner an
+// admin's decision is about.
+function findRefundToResolve(refundId: number) {
+  return db
+    .select({ purchase: purchases, course: courses, learner: users })
+    .from(refunds)
+    .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
+    .innerJoin(courses, eq(purchases.courseId, courses.id))
+    .innerJoin(users, eq(purchases.userId, users.id))
+    .where(eq(refunds.id, refundId))
+    .get();
 }
 
 /**
@@ -243,15 +262,7 @@ export function approveRefund(
 ) {
   if (!isAdmin(adminUserId)) return refuseResolution("not_admin");
 
-  const found = db
-    .select({ purchase: purchases, course: courses, learner: users })
-    .from(refunds)
-    .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
-    .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .innerJoin(users, eq(purchases.userId, users.id))
-    .where(eq(refunds.id, refundId))
-    .get();
-
+  const found = findRefundToResolve(refundId);
   if (!found) return refuseResolution("not_found");
 
   const { purchase, course, learner } = found;
@@ -305,6 +316,49 @@ export function approveRefund(
   };
 }
 
+/**
+ * Declines a Pending refund request with a Decline reason for the learner,
+ * recording who declined it and when. The learner keeps the course. Only
+ * admins may decline, and only while the request is still pending.
+ */
+export function declineRefund(
+  refundId: number,
+  adminUserId: number,
+  declineReason: string,
+  now: Date
+) {
+  if (!isAdmin(adminUserId)) return refuseResolution("not_admin");
+
+  const reasonForLearner = declineReason.trim();
+  if (!reasonForLearner) return refuseResolution("missing_decline_reason");
+
+  const found = findRefundToResolve(refundId);
+  if (!found) return refuseResolution("not_found");
+
+  const refund = db
+    .update(refunds)
+    .set({
+      status: RefundStatus.Declined,
+      declineReason: reasonForLearner,
+      resolvedAt: now.toISOString(),
+      resolvedByUserId: adminUserId,
+    })
+    .where(
+      and(eq(refunds.id, refundId), eq(refunds.status, RefundStatus.Requested))
+    )
+    .returning()
+    .get();
+
+  if (!refund) return refuseResolution("not_pending");
+
+  return {
+    ok: true as const,
+    refund,
+    learner: found.learner,
+    course: found.course,
+  };
+}
+
 // Whole calendar days between two moments, in the server's local time — the
 // same days the refund window is counted in.
 function calendarDaysBetween(from: Date, to: Date) {
@@ -313,11 +367,29 @@ function calendarDaysBetween(from: Date, to: Date) {
   return Math.round((startOfDay(to) - startOfDay(from)) / 86_400_000);
 }
 
+/** The statuses the admin refund queue can be filtered by. */
+export const REFUND_QUEUE_STATUSES = [
+  RefundStatus.Requested,
+  RefundStatus.Approved,
+  RefundStatus.Declined,
+] as const;
+
+export type RefundQueueStatus = (typeof REFUND_QUEUE_STATUSES)[number];
+
+const resolvers = alias(users, "resolvers");
+
 /**
- * Every Pending refund request, oldest first, with what an admin needs to
- * decide on it.
+ * Every Refund request with this status, with what an admin needs to decide
+ * on it. Pending requests come oldest first, so the longest-waiting learner
+ * is seen first; resolved ones come most recently resolved first, with their
+ * outcome and who resolved them.
  */
-export function listPendingRefunds() {
+export function listRefunds(status: RefundQueueStatus) {
+  const order =
+    status === RefundStatus.Requested
+      ? [refunds.requestedAt, refunds.id]
+      : [desc(refunds.resolvedAt), desc(refunds.id)];
+
   const rows = db
     .select({
       refund: refunds,
@@ -326,20 +398,26 @@ export function listPendingRefunds() {
       learnerEmail: users.email,
       courseTitle: courses.title,
       courseSlug: courses.slug,
+      resolverName: resolvers.name,
     })
     .from(refunds)
     .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
     .innerJoin(courses, eq(purchases.courseId, courses.id))
     .innerJoin(users, eq(purchases.userId, users.id))
-    .where(eq(refunds.status, RefundStatus.Requested))
-    .orderBy(refunds.requestedAt, refunds.id)
+    .leftJoin(resolvers, eq(refunds.resolvedByUserId, resolvers.id))
+    .where(eq(refunds.status, status))
+    .orderBy(...order)
     .all();
 
   return rows.map(({ refund, purchase, ...row }) => ({
     ...row,
     id: refund.id,
+    status: refund.status,
     reason: refund.reason,
     requestedAt: refund.requestedAt,
+    resolvedAt: refund.resolvedAt,
+    declineReason: refund.declineReason,
+    amountRefunded: refund.amountRefunded,
     daysSincePurchase: calendarDaysBetween(
       new Date(purchase.createdAt),
       new Date(refund.requestedAt)
