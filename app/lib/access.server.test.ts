@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { eq } from "drizzle-orm";
 import * as schema from "~/db/schema";
 import { createTestDb, seedBaseData } from "~/test/setup";
 
@@ -41,9 +42,17 @@ function enroll(revokedAt: string | null = null) {
     .insert(schema.enrollments)
     .values({ userId: learnerId, courseId, revokedAt })
     .run();
-  testDb
+  return testDb
     .insert(schema.purchases)
     .values({ userId: learnerId, courseId, amountPaid: 4000 })
+    .returning()
+    .get();
+}
+
+function askForRefund(purchaseId: number, status: schema.RefundStatus) {
+  testDb
+    .insert(schema.refunds)
+    .values({ purchaseId, status, reason: "Not what I expected" })
     .run();
 }
 
@@ -71,6 +80,44 @@ describe("getAccess", () => {
 
     expect(await getAccess(request, courseId)).toMatchObject({
       isStaff: true,
+      canViewContent: true,
+    });
+  });
+
+  it("locks the course for a learner with a Pending refund request", async () => {
+    const purchase = enroll();
+    askForRefund(purchase.id, schema.RefundStatus.Requested);
+
+    expect(await getAccess(request, courseId)).toMatchObject({
+      enrolled: true,
+      lockReason: "refund_pending",
+      canViewContent: false,
+    });
+  });
+
+  it("unlocks the course once the refund request is declined", async () => {
+    const purchase = enroll();
+    askForRefund(purchase.id, schema.RefundStatus.Declined);
+
+    expect(await getAccess(request, courseId)).toMatchObject({
+      enrolled: true,
+      lockReason: null,
+      canViewContent: true,
+    });
+  });
+
+  it("does not lock an admin out over their own Pending refund request", async () => {
+    testDb
+      .update(schema.users)
+      .set({ role: schema.UserRole.Admin })
+      .where(eq(schema.users.id, learnerId))
+      .run();
+    const purchase = enroll();
+    askForRefund(purchase.id, schema.RefundStatus.Requested);
+
+    expect(await getAccess(request, courseId)).toMatchObject({
+      isStaff: true,
+      lockReason: null,
       canViewContent: true,
     });
   });

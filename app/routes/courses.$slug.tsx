@@ -34,6 +34,7 @@ import {
   CheckCircle2,
   Circle,
   Clock,
+  Lock,
   Pencil,
   PlayCircle,
   Users,
@@ -351,17 +352,18 @@ function rateCourse(userId: number, courseId: number, rating: number) {
 }
 
 /**
- * What the learner is offered if they want their money back. A Declined
- * refund gets an explanation, since the option the learner used before has
- * gone for good. Otherwise null if they cannot send a Refund request for this
- * course right now.
+ * What the learner is offered if they want their money back. A Pending refund
+ * request shows that it is under review, and a Declined refund gets an
+ * explanation, since the option the learner used before has gone for good.
+ * Otherwise null if they cannot send a Refund request for this course right
+ * now.
  */
 function getRefundOffer(userId: number, courseId: number) {
   const eligibility = getRefundEligibility(userId, courseId, new Date());
   if (!eligibility.eligible) {
-    return eligibility.reason === "declined"
-      ? { kind: "declined" as const }
-      : null;
+    if (eligibility.reason === "pending") return { kind: "pending" as const };
+    if (eligibility.reason === "declined") return { kind: "declined" as const };
+    return null;
   }
 
   return {
@@ -766,7 +768,9 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
                       style={{ width: `${progress}%` }}
                     />
                   </div>
-                  {course.modules.length > 0 &&
+                  {refundOffer?.kind === "pending" && <RefundUnderReview />}
+                  {refundOffer?.kind !== "pending" &&
+                    course.modules.length > 0 &&
                     (() => {
                       const targetLessonId =
                         nextLessonId ?? course.modules[0].lessons[0]?.id;
@@ -864,6 +868,18 @@ function RateCourse({ userRating }: { userRating: number | null }) {
           Click a star to change your rating.
         </p>
       )}
+    </div>
+  );
+}
+
+function RefundUnderReview() {
+  return (
+    <div className="flex gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+      <Lock className="mt-0.5 size-4 shrink-0 text-amber-600" />
+      <p>
+        Your refund request is under review. The course is locked while we
+        review it.
+      </p>
     </div>
   );
 }

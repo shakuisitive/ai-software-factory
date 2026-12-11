@@ -11,6 +11,7 @@ import {
 import { getCurrentUserId } from "~/lib/session";
 import { resolveCountry } from "~/lib/country.server";
 import { checkPppAccess } from "~/lib/ppp";
+import { hasPendingRefundRequest } from "~/lib/refunds.server";
 
 function getUserById(id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
@@ -56,6 +57,13 @@ function findPurchase(userId: number, courseId: number) {
 //
 // Uses positional parameters (project convention).
 
+/**
+ * Why an enrolled learner is shut out of the course's content for now:
+ * - `ppp_blocked`: they bought at a regional discount and are in another country.
+ * - `refund_pending`: they have a Pending refund request on the course.
+ */
+export type LockReason = "ppp_blocked" | "refund_pending";
+
 export type Access = {
   userId: number | null;
   user: ReturnType<typeof getUserById>;
@@ -68,9 +76,11 @@ export type Access = {
   pppBlocked: boolean;
   pppBlockedCountry: string | null;
   pppPurchaseCountry: string | null;
+  /** Set when an enrolled learner is locked out. Never set for staff. */
+  lockReason: LockReason | null;
   /**
    * May they read the course's content (lesson bodies, comments)?
-   * Staff always can. Students need an enrollment that isn't PPP-blocked.
+   * Staff always can. Students need an enrollment that isn't locked.
    */
   canViewContent: boolean;
 };
@@ -85,6 +95,7 @@ const SIGNED_OUT: Access = {
   pppBlocked: false,
   pppBlockedCountry: null,
   pppPurchaseCountry: null,
+  lockReason: null,
   canViewContent: false,
 };
 
@@ -122,6 +133,16 @@ export async function getAccess(
     );
   }
 
+  // Staff are never locked out of a course they speak for.
+  let lockReason: LockReason | null = null;
+  if (enrolled && !isStaff) {
+    if (hasPendingRefundRequest(userId, courseId)) {
+      lockReason = "refund_pending";
+    } else if (ppp.blocked) {
+      lockReason = "ppp_blocked";
+    }
+  }
+
   return {
     userId,
     user,
@@ -132,7 +153,8 @@ export async function getAccess(
     pppBlocked: ppp.blocked,
     pppBlockedCountry: ppp.blockedCountry,
     pppPurchaseCountry: ppp.purchaseCountry,
-    canViewContent: isStaff || (enrolled && !ppp.blocked),
+    lockReason,
+    canViewContent: isStaff || (enrolled && lockReason === null),
   };
 }
 

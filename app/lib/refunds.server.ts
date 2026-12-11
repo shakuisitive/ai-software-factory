@@ -62,6 +62,26 @@ function hasRefundRequestWithStatus(purchaseId: number, status: RefundStatus) {
   return found !== undefined;
 }
 
+/**
+ * Whether the learner has a Pending refund request on any purchase of this
+ * course. The course is locked for them while it is pending.
+ */
+export function hasPendingRefundRequest(userId: number, courseId: number) {
+  const found = db
+    .select({ id: refunds.id })
+    .from(refunds)
+    .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
+    .where(
+      and(
+        eq(purchases.userId, userId),
+        eq(purchases.courseId, courseId),
+        eq(refunds.status, RefundStatus.Requested)
+      )
+    )
+    .get();
+  return found !== undefined;
+}
+
 // A seat that came out of a team licence, and has been claimed, belongs to
 // the team — the buyer cannot hand it back on their own.
 function hasClaimedSeat(purchaseId: number) {
