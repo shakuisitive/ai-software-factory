@@ -405,7 +405,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   let progress = 0;
   let lessonProgressMap: Record<number, string> = {};
   let nextLessonId: number | null = null;
-  let refundOffer: { amount: number; lastDayInWindow: string } | null = null;
+  let refundOffer: ReturnType<typeof getRefundOffer> = null;
 
   if (currentUserId) {
     enrolled = isUserEnrolled(currentUserId, course.id);

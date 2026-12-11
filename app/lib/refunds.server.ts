@@ -12,7 +12,7 @@ import {
 import { getRefundedAmount } from "~/lib/refunds";
 
 export const REFUND_WINDOW_DAYS = 14;
-export const REFUND_WATCH_LIMIT_SECONDS = 2 * 60 * 60;
+const REFUND_WATCH_LIMIT_SECONDS = 2 * 60 * 60;
 
 export type RefundRefusal =
   | "not_bought"
