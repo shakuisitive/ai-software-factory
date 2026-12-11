@@ -81,25 +81,29 @@ function hasRefundRequestWithStatus(purchaseId: number, status: RefundStatus) {
 }
 
 /**
- * Which Refund request on its purchase this one is: 1 for the first, 2 for
- * the second (final) one. Counted up to and including this request.
+ * How many Refund requests the purchase has had, counting only up to and
+ * including `upToRefundId` when given.
  */
-function getRequestNumber(purchaseId: number, refundId: number) {
+function countRequests(purchaseId: number, upToRefundId?: number) {
   const result = db
     .select({ count: sql<number>`count(*)` })
     .from(refunds)
-    .where(and(eq(refunds.purchaseId, purchaseId), lte(refunds.id, refundId)))
+    .where(
+      and(
+        eq(refunds.purchaseId, purchaseId),
+        upToRefundId === undefined ? undefined : lte(refunds.id, upToRefundId)
+      )
+    )
     .get();
   return result?.count ?? 0;
 }
 
-function countRequests(purchaseId: number) {
-  const result = db
-    .select({ count: sql<number>`count(*)` })
-    .from(refunds)
-    .where(eq(refunds.purchaseId, purchaseId))
-    .get();
-  return result?.count ?? 0;
+/**
+ * Which Refund request on its purchase this one is: 1 for the first, 2 for
+ * the second (final) one.
+ */
+function getRequestNumber(purchaseId: number, refundId: number) {
+  return countRequests(purchaseId, refundId);
 }
 
 function isFinalRequest(requestNumber: number) {
@@ -323,7 +327,12 @@ function refuseResolution(reason: RefundResolutionRefusal) {
 // admin's decision is about.
 function findRefundToResolve(refundId: number) {
   return db
-    .select({ purchase: purchases, course: courses, learner: users })
+    .select({
+      refund: refunds,
+      purchase: purchases,
+      course: courses,
+      learner: users,
+    })
     .from(refunds)
     .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
     .innerJoin(courses, eq(purchases.courseId, courses.id))
@@ -462,6 +471,9 @@ export function withdrawRefund(refundId: number, userId: number, now: Date) {
   if (!found) return refuseWithdrawal("not_found");
   // Only the learner who owns the purchase may take the request back.
   if (found.purchase.userId !== userId) return refuseWithdrawal("not_owner");
+  if (found.refund.status !== RefundStatus.Requested) {
+    return refuseWithdrawal("not_pending");
+  }
   // The second request on a purchase is final and stays with the admins.
   if (isFinalRequest(getRequestNumber(found.purchase.id, refundId))) {
     return refuseWithdrawal("final");
@@ -474,7 +486,6 @@ export function withdrawRefund(refundId: number, userId: number, now: Date) {
     .set({
       status: RefundStatus.Withdrawn,
       resolvedAt: now.toISOString(),
-      resolvedByUserId: userId,
     })
     .where(
       and(eq(refunds.id, refundId), eq(refunds.status, RefundStatus.Requested))

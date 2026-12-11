@@ -505,6 +505,37 @@ describe("withdrawRefund", () => {
     });
   });
 
+  it("refuses a request that was declined or already withdrawn", () => {
+    const adminId = createAdmin();
+    const declined = pendingRequest();
+    declineRefund(declined.id, adminId, "Outside policy.", at(2026, 2, 6));
+    expect(withdrawRefund(declined.id, learnerId, at(2026, 2, 7))).toEqual({
+      ok: false,
+      reason: "not_pending",
+    });
+
+    testDb.delete(schema.refunds).run();
+    const withdrawn = requestRefund(learnerId, courseId, "Hmm.", at(2026, 2, 7));
+    if (!withdrawn.ok) throw new Error(`setup failed: ${withdrawn.reason}`);
+    withdrawRefund(withdrawn.refund.id, learnerId, at(2026, 2, 7));
+    expect(
+      withdrawRefund(withdrawn.refund.id, learnerId, at(2026, 2, 8))
+    ).toEqual({ ok: false, reason: "not_pending" });
+  });
+
+  it("reports a resolved final request as no longer pending, not as final", () => {
+    const adminId = createAdmin();
+    const first = pendingRequest();
+    withdrawRefund(first.id, learnerId, at(2026, 2, 6));
+    const second = requestRefund(learnerId, courseId, "Again.", at(2026, 2, 7));
+    if (!second.ok) throw new Error(`setup failed: ${second.reason}`);
+    approveRefund(second.refund.id, adminId, at(2026, 2, 8));
+
+    expect(
+      withdrawRefund(second.refund.id, learnerId, at(2026, 2, 8))
+    ).toEqual({ ok: false, reason: "not_pending" });
+  });
+
   it("tells an admin resolving after the withdrawal that it is no longer pending", () => {
     const adminId = createAdmin();
     const refund = pendingRequest();

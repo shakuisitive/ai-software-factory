@@ -14,15 +14,13 @@ export function WithdrawRefundButton({
   refundId: number;
   className?: string;
 }) {
-  const fetcher = useFetcher<{ ok: boolean; error?: string }>();
+  // A refusal is thrown by the action and shown by the page's error boundary.
+  const fetcher = useFetcher<{ withdrawn: boolean }>();
   const isSubmitting = fetcher.state !== "idle";
 
   useEffect(() => {
-    if (fetcher.state !== "idle" || !fetcher.data) return;
-    if (fetcher.data.ok) {
+    if (fetcher.state === "idle" && fetcher.data?.withdrawn) {
       toast.success("Refund request withdrawn. The course is unlocked.");
-    } else if (fetcher.data.error) {
-      toast.error(fetcher.data.error);
     }
   }, [fetcher.state, fetcher.data]);
 

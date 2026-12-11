@@ -29,6 +29,11 @@ const refusals: Record<
   },
 };
 
+function refuse(reason: RefundWithdrawalRefusal): never {
+  const { message, status } = refusals[reason];
+  throw data(message, { status });
+}
+
 /**
  * The learner withdraws their first Pending refund request. The course
  * unlocks straight away; the page that posted here revalidates to show it.
@@ -38,10 +43,7 @@ export async function action({ params, request }: Route.ActionArgs) {
   const { refundId } = parseParams(params, withdrawParamsSchema);
 
   const result = withdrawRefund(refundId, userId, new Date());
-  if (!result.ok) {
-    const { message, status } = refusals[result.reason];
-    return data({ ok: false as const, error: message }, { status });
-  }
+  if (!result.ok) refuse(result.reason);
 
-  return { ok: true as const };
+  return { withdrawn: true };
 }
