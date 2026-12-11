@@ -12,11 +12,10 @@ vi.mock("~/db", () => ({
   },
 }));
 
-vi.mock("~/lib/access.server", () => ({
-  requireInstructorOrAdmin: async () => ({
-    userId: instructorId,
-    isAdmin: false,
-  }),
+// The session is the boundary: the real access check then finds the seeded
+// instructor in the test database.
+vi.mock("~/lib/session", () => ({
+  getCurrentUserId: async () => instructorId,
 }));
 
 import { loader } from "./instructor.analytics";

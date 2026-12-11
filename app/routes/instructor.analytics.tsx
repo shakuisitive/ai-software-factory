@@ -239,6 +239,20 @@ const refundedOnPurchase = sql<number>`coalesce((
 /** What a purchase still brings in: paid, minus any approved refund. */
 const keptOnPurchase = sql<number>`(${purchases.amountPaid} - ${refundedOnPurchase})`;
 
+/** Spread into a grouped purchases select; read back with `splitRevenueRow`. */
+const revenueColumns = {
+  gross: sum(purchases.amountPaid),
+  refunded: sum(refundedOnPurchase),
+};
+
+/** sum() returns null over an empty set, and a string when SQLite has rows. */
+function splitRevenueRow(row: {
+  gross: string | null;
+  refunded: string | null;
+}) {
+  return splitRevenue(Number(row.gross ?? 0), Number(row.refunded ?? 0));
+}
+
 function purchaseScope(instructorId: number | null, range: AnalyticsRange) {
   return scopeOn(purchases.createdAt, instructorId, range);
 }
@@ -462,7 +476,7 @@ function getRevenueOverTime(
   })`;
 
   const rows = db
-    .select({ bucket: bucketExpr, revenue: sum(keptOnPurchase) })
+    .select({ bucket: bucketExpr, ...revenueColumns })
     .from(purchases)
     .innerJoin(courses, eq(purchases.courseId, courses.id))
     .where(purchaseScope(instructorId, range))
@@ -472,8 +486,8 @@ function getRevenueOverTime(
 
   if (rows.length === 0 && range === "all") return { granularity, points: [] };
 
-  const revenueByBucket = new Map(
-    rows.map((row) => [row.bucket, Number(row.revenue ?? 0)])
+  const splitByBucket = new Map(
+    rows.map((row) => [row.bucket, splitRevenueRow(row)])
   );
 
   const now = new Date().toISOString();
@@ -486,9 +500,8 @@ function getRevenueOverTime(
     bucketOf(now, granularity),
     granularity
   ).map((bucket) => {
-    const { revenueCents, netCents } = splitRevenue(
-      revenueByBucket.get(bucket) ?? 0
-    );
+    const { revenueCents, netCents } =
+      splitByBucket.get(bucket) ?? splitRevenue(0, 0);
     return { bucket, revenueCents, netCents };
   });
 
@@ -758,8 +771,7 @@ function getCourseRevenueByCountry(
   const rows = db
     .select({
       country: purchases.country,
-      gross: sum(purchases.amountPaid),
-      revenue: sum(keptOnPurchase),
+      ...revenueColumns,
       purchaseCount: count(purchases.id),
     })
     .from(purchases)
@@ -773,49 +785,63 @@ function getCourseRevenueByCountry(
     .all()
     .map((row) => ({
       country: row.country,
-      grossCents: Number(row.gross ?? 0),
-      revenueCents: Number(row.revenue ?? 0),
       purchaseCount: row.purchaseCount,
+      ...splitRevenueRow(row),
     }))
     .sort((a, b) => b.revenueCents - a.revenueCents);
 
-  const revenueCents = rows.reduce((total, row) => total + row.revenueCents, 0);
-  const purchaseCount = rows.reduce(
-    (total, row) => total + row.purchaseCount,
-    0
-  );
+  // Totals are split once from summed gross and refunds, not by adding up
+  // each row's rounded fee, so they match the overview's figures.
+  const total = { grossCents: 0, refundedCents: 0 };
+  const discounted = { grossCents: 0, refundedCents: 0 };
+  let purchaseCount = 0;
 
+  for (const row of rows) {
+    total.grossCents += row.grossCents;
+    total.refundedCents += row.refundedCents;
+    purchaseCount += row.purchaseCount;
+  }
+
+  const totals = splitRevenue(total.grossCents, total.refundedCents);
   const share = (cents: number) =>
-    revenueCents === 0 ? 0 : Math.round((cents / revenueCents) * 100);
+    totals.revenueCents === 0
+      ? 0
+      : Math.round((cents / totals.revenueCents) * 100);
 
-  let discountedRevenueCents = 0;
-
-  const breakdown = rows.map(({ grossCents, ...row }) => {
+  const breakdown = rows.map((row) => {
     const discountPercent =
       row.country === null ? null : getDiscountForCountry(row.country) * 100;
 
     if (discountPercent !== null && discountPercent > 0) {
-      discountedRevenueCents += row.revenueCents;
+      discounted.grossCents += row.grossCents;
+      discounted.refundedCents += row.refundedCents;
     }
 
     return {
-      ...row,
-      netCents: splitRevenue(row.revenueCents).netCents,
+      country: row.country,
+      purchaseCount: row.purchaseCount,
+      revenueCents: row.revenueCents,
+      netCents: row.netCents,
       sharePercent: share(row.revenueCents),
       // What a sale fetched at the till — a price signal, so refunds that
       // came later do not pull it down.
-      averagePaidCents: Math.round(grossCents / row.purchaseCount),
+      averagePaidCents: Math.round(row.grossCents / row.purchaseCount),
       discountPercent,
     };
   });
 
+  const discountedSplit = splitRevenue(
+    discounted.grossCents,
+    discounted.refundedCents
+  );
+
   return {
-    revenueCents,
-    netCents: splitRevenue(revenueCents).netCents,
+    revenueCents: totals.revenueCents,
+    netCents: totals.netCents,
     purchaseCount,
-    discountedRevenueCents,
-    discountedNetCents: splitRevenue(discountedRevenueCents).netCents,
-    discountedSharePercent: share(discountedRevenueCents),
+    discountedRevenueCents: discountedSplit.revenueCents,
+    discountedNetCents: discountedSplit.netCents,
+    discountedSharePercent: share(discountedSplit.revenueCents),
     rows: breakdown,
   };
 }
@@ -915,8 +941,7 @@ export async function loader({ request, url }: Route.LoaderArgs) {
   // for the range.
   const summaryRow = db
     .select({
-      gross: sum(purchases.amountPaid),
-      refunded: sum(refundedOnPurchase),
+      ...revenueColumns,
       purchaseCount: count(purchases.id),
     })
     .from(purchases)
@@ -924,12 +949,8 @@ export async function loader({ request, url }: Route.LoaderArgs) {
     .where(purchaseScope(instructorId, range))
     .get();
 
-  // sum() returns null over an empty set, and a string when SQLite has rows.
   const summary: RevenueSummary = {
-    ...splitRevenue(
-      Number(summaryRow?.gross ?? 0),
-      Number(summaryRow?.refunded ?? 0)
-    ),
+    ...(summaryRow ? splitRevenueRow(summaryRow) : splitRevenue(0, 0)),
     purchaseCount: summaryRow?.purchaseCount ?? 0,
   };
 
@@ -939,8 +960,7 @@ export async function loader({ request, url }: Route.LoaderArgs) {
     .select({
       courseId: courses.id,
       title: courses.title,
-      gross: sum(purchases.amountPaid),
-      refunded: sum(refundedOnPurchase),
+      ...revenueColumns,
       purchaseCount: count(purchases.id),
     })
     .from(purchases)
@@ -953,7 +973,7 @@ export async function loader({ request, url }: Route.LoaderArgs) {
     .map((row) => ({
       courseId: row.courseId,
       title: row.title,
-      ...splitRevenue(Number(row.gross ?? 0), Number(row.refunded ?? 0)),
+      ...splitRevenueRow(row),
       purchaseCount: row.purchaseCount,
     }))
     .sort((a, b) => b.revenueCents - a.revenueCents);
@@ -1893,8 +1913,11 @@ export default function InstructorAnalytics({
                       <tr className="border-b text-left text-muted-foreground">
                         <th className="pb-2 font-medium">Course</th>
                         <th className="pb-2 text-right font-medium">Sales</th>
-                        <th className="pb-2 text-right font-medium">Gross</th>
+                        <th className="pb-2 text-right font-medium">
+                          Gross sales
+                        </th>
                         <th className="pb-2 text-right font-medium">Refunds</th>
+                        <th className="pb-2 text-right font-medium">Revenue</th>
                         <th className="pb-2 text-right font-medium">
                           Fee ({PLATFORM_FEE_PERCENT}%)
                         </th>
@@ -1913,6 +1936,9 @@ export default function InstructorAnalytics({
                           </td>
                           <td className="py-3 text-right tabular-nums text-muted-foreground">
                             {formatMoney(course.refundedCents)}
+                          </td>
+                          <td className="py-3 text-right tabular-nums">
+                            {formatMoney(course.revenueCents)}
                           </td>
                           <td className="py-3 text-right tabular-nums text-muted-foreground">
                             {formatMoney(course.feeCents)}

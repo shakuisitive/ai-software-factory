@@ -53,7 +53,7 @@ describe("analytics config", () => {
 
   describe("splitRevenue", () => {
     it("splits a round amount into fee and net", () => {
-      expect(splitRevenue(10000)).toEqual({
+      expect(splitRevenue(10000, 0)).toEqual({
         grossCents: 10000,
         refundedCents: 0,
         revenueCents: 10000,
@@ -72,7 +72,7 @@ describe("analytics config", () => {
     });
 
     it("splits zero into zeroes", () => {
-      expect(splitRevenue(0)).toEqual({
+      expect(splitRevenue(0, 0)).toEqual({
         grossCents: 0,
         refundedCents: 0,
         revenueCents: 0,

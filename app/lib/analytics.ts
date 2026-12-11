@@ -99,7 +99,7 @@ export function formatBucket(bucket: string): string {
  * Net is revenue minus the rounded fee rather than a second independent
  * rounding, so the figures always add up on screen.
  */
-export function splitRevenue(grossCents: number, refundedCents = 0) {
+export function splitRevenue(grossCents: number, refundedCents: number) {
   const revenueCents = grossCents - refundedCents;
   const feeCents = Math.round(revenueCents * PLATFORM_FEE_RATE);
   return {
