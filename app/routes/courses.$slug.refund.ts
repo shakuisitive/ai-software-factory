@@ -44,6 +44,11 @@ const refusals: Record<RefundRefusal, { message: string; status: number }> = {
     message: `The ${REFUND_WINDOW_DAYS}-day window has closed.`,
     status: 403,
   },
+  completed_too_much: {
+    message:
+      "You have completed too much of this course to get a refund.",
+    status: 403,
+  },
   watched_too_much: {
     message: "You have watched too much of this course to get a refund.",
     status: 403,

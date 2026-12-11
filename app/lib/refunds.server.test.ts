@@ -22,6 +22,7 @@ function at(year: number, monthIndex: number, day: number, hour = 12) {
 
 let learnerId: number;
 let courseId: number;
+let moduleId: number;
 let lessonIds: number[];
 
 beforeEach(() => {
@@ -30,17 +31,17 @@ beforeEach(() => {
   learnerId = base.user.id;
   courseId = base.course.id;
 
-  const module = testDb
+  moduleId = testDb
     .insert(schema.modules)
     .values({ courseId, title: "Module 1", position: 1 })
     .returning()
-    .get();
+    .get().id;
 
   lessonIds = [1, 2].map(
     (position) =>
       testDb
         .insert(schema.lessons)
-        .values({ moduleId: module.id, title: `Lesson ${position}`, position })
+        .values({ moduleId, title: `Lesson ${position}`, position })
         .returning()
         .get().id
   );
@@ -190,5 +191,41 @@ describe("team seats", () => {
     expect(
       getRefundEligibility(learnerId, courseId, at(2026, 2, 5))
     ).toMatchObject({ eligible: true, amount: 20000 });
+  });
+});
+
+describe("lesson-completion limit", () => {
+  function complete(lessonId: number) {
+    testDb
+      .insert(schema.lessonProgress)
+      .values({
+        userId: learnerId,
+        lessonId,
+        status: schema.LessonProgressStatus.Completed,
+        completedAt: at(2026, 2, 3).toISOString(),
+      })
+      .run();
+  }
+
+  it("allows a learner who has completed under half the lessons", () => {
+    buyCourse();
+    testDb
+      .insert(schema.lessons)
+      .values({ moduleId, title: "Lesson 3", position: 3 })
+      .run();
+    complete(lessonIds[0]);
+
+    expect(
+      getRefundEligibility(learnerId, courseId, at(2026, 2, 5))
+    ).toMatchObject({ eligible: true });
+  });
+
+  it("refuses a learner who has completed half the lessons", () => {
+    buyCourse();
+    complete(lessonIds[0]);
+
+    expect(
+      requestRefund(learnerId, courseId, "Finished half of it.", at(2026, 2, 5))
+    ).toEqual({ ok: false, reason: "completed_too_much" });
   });
 });

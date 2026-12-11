@@ -2,23 +2,28 @@ import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   coupons,
+  lessonProgress,
   lessons,
   modules,
   purchases,
   refunds,
   videoWatchEvents,
+  LessonProgressStatus,
   RefundStatus,
 } from "~/db/schema";
 import { getRefundedAmount } from "~/lib/refunds";
 
 export const REFUND_WINDOW_DAYS = 14;
 const REFUND_WATCH_LIMIT_SECONDS = 2 * 60 * 60;
+// Completing half the lessons or more also rules a refund out.
+const REFUND_COMPLETION_LIMIT = 0.5;
 
 export type RefundRefusal =
   | "not_bought"
   | "pending"
   | "claimed_seat"
   | "window_closed"
+  | "completed_too_much"
   | "watched_too_much";
 
 type Purchase = typeof purchases.$inferSelect;
@@ -69,17 +74,38 @@ function hasClaimedSeat(purchaseId: number) {
   return claimed !== undefined;
 }
 
-// How much of the course the learner has watched: the furthest point they
-// reached in each lesson, added up.
-function getSecondsWatched(userId: number, courseId: number) {
-  const lessonIds = db
+function getCourseLessonIds(courseId: number): number[] {
+  return db
     .select({ id: lessons.id })
     .from(lessons)
     .innerJoin(modules, eq(lessons.moduleId, modules.id))
     .where(eq(modules.courseId, courseId))
     .all()
     .map((row) => row.id);
+}
 
+// The share of the course's lessons the learner has completed, from 0 to 1.
+function getCompletedShare(userId: number, lessonIds: number[]) {
+  if (lessonIds.length === 0) return 0;
+
+  const result = db
+    .select({ count: sql<number>`count(*)` })
+    .from(lessonProgress)
+    .where(
+      and(
+        eq(lessonProgress.userId, userId),
+        eq(lessonProgress.status, LessonProgressStatus.Completed),
+        inArray(lessonProgress.lessonId, lessonIds)
+      )
+    )
+    .get();
+
+  return (result?.count ?? 0) / lessonIds.length;
+}
+
+// How much of the course the learner has watched: the furthest point they
+// reached in each lesson, added up.
+function getSecondsWatched(userId: number, lessonIds: number[]) {
   if (lessonIds.length === 0) return 0;
 
   const furthestPerLesson = db
@@ -138,7 +164,13 @@ export function getRefundEligibility(
     return { eligible: false, reason: "window_closed" };
   }
 
-  if (getSecondsWatched(userId, courseId) >= REFUND_WATCH_LIMIT_SECONDS) {
+  const lessonIds = getCourseLessonIds(courseId);
+
+  if (getCompletedShare(userId, lessonIds) >= REFUND_COMPLETION_LIMIT) {
+    return { eligible: false, reason: "completed_too_much" };
+  }
+
+  if (getSecondsWatched(userId, lessonIds) >= REFUND_WATCH_LIMIT_SECONDS) {
     return { eligible: false, reason: "watched_too_much" };
   }
 
