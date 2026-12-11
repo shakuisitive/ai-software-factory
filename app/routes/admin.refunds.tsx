@@ -23,6 +23,9 @@ import { Textarea } from "~/components/ui/textarea";
 import { AlertTriangle, ReceiptText } from "lucide-react";
 import { data, isRouteErrorResponse, Link } from "react-router";
 
+const MISSING_DECLINE_REASON =
+  "Tell the learner why their refund request is declined.";
+
 const adminRefundActionSchema = z.discriminatedUnion("intent", [
   z.object({
     intent: z.literal("approve"),
@@ -34,7 +37,7 @@ const adminRefundActionSchema = z.discriminatedUnion("intent", [
     declineReason: z
       .string()
       .trim()
-      .min(1, "Tell the learner why their refund request is declined.")
+      .min(1, MISSING_DECLINE_REASON)
       .max(1000, "Please keep the decline reason under 1000 characters."),
   }),
 ]);
@@ -87,7 +90,7 @@ const resolutionRefusals: Record<
     status: 409,
   },
   missing_decline_reason: {
-    message: "Tell the learner why their refund request is declined.",
+    message: MISSING_DECLINE_REASON,
     status: 400,
   },
 };
@@ -193,7 +196,7 @@ export async function action({ request }: Route.ActionArgs) {
         learnerName: result.learner.name,
         learnerEmail: result.learner.email,
         courseTitle: result.course.title,
-        declineReason: result.refund.declineReason ?? "",
+        declineReason: result.declineReason,
       })
     );
 

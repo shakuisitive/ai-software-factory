@@ -354,6 +354,7 @@ export function declineRefund(
   return {
     ok: true as const,
     refund,
+    declineReason: reasonForLearner,
     learner: found.learner,
     course: found.course,
   };
