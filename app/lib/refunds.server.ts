@@ -256,6 +256,7 @@ export function approveRefund(
 
   const { purchase, course, learner } = found;
   const resolvedAt = now.toISOString();
+  const amount = getRefundedAmount(purchase);
 
   const refund = db.transaction((tx) => {
     // Only a row that is still pending is updated: whoever gets here second
@@ -264,7 +265,7 @@ export function approveRefund(
       .update(refunds)
       .set({
         status: RefundStatus.Approved,
-        amountRefunded: getRefundedAmount(purchase),
+        amountRefunded: amount,
         resolvedAt,
         resolvedByUserId: adminUserId,
       })
@@ -298,7 +299,7 @@ export function approveRefund(
   return {
     ok: true as const,
     refund,
-    amount: getRefundedAmount(purchase),
+    amount,
     learner,
     course,
   };

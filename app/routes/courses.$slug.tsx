@@ -16,7 +16,8 @@ import {
   courseRatings,
   LessonProgressStatus,
 } from "~/db/schema";
-import { eq, and, or, sql, inArray, isNull } from "drizzle-orm";
+import { eq, and, or, sql, inArray } from "drizzle-orm";
+import { isUserEnrolled } from "~/lib/access.server";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { Skeleton } from "~/components/ui/skeleton";
@@ -129,20 +130,6 @@ function getLessonCountForCourse(courseId: number) {
   return count?.count ?? 0;
 }
 
-function isUserEnrolled(userId: number, courseId: number) {
-  const enrollment = db
-    .select()
-    .from(enrollments)
-    .where(
-      and(
-        eq(enrollments.userId, userId),
-        eq(enrollments.courseId, courseId),
-        isNull(enrollments.revokedAt)
-      )
-    )
-    .get();
-  return !!enrollment;
-}
 
 function getCourseLessonIds(courseId: number): number[] {
   const courseModules = db
