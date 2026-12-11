@@ -50,18 +50,22 @@ const queueFilters: { status: RefundQueueStatus; label: string }[] = [
   { status: RefundStatus.Requested, label: "Pending" },
   { status: RefundStatus.Approved, label: "Approved" },
   { status: RefundStatus.Declined, label: "Declined" },
+  { status: RefundStatus.Withdrawn, label: "Withdrawn" },
 ];
 
 const emptyQueueMessages: Record<RefundQueueStatus, string> = {
   [RefundStatus.Requested]: "No pending refund requests.",
   [RefundStatus.Approved]: "No approved refunds yet.",
   [RefundStatus.Declined]: "No declined refunds yet.",
+  [RefundStatus.Withdrawn]: "No withdrawn refund requests yet.",
 };
 
 const queueDescriptions: Record<RefundQueueStatus, string> = {
   [RefundStatus.Requested]: "Pending refund requests, oldest first",
   [RefundStatus.Approved]: "Approved refunds, most recently resolved first",
   [RefundStatus.Declined]: "Declined refunds, most recently resolved first",
+  [RefundStatus.Withdrawn]:
+    "Refund requests the learner withdrew, most recently withdrawn first",
 };
 
 async function requireAdmin(request: Request) {
@@ -222,6 +226,11 @@ export async function action({ request }: Route.ActionArgs) {
   return { resolved: RefundStatus.Approved };
 }
 
+// A purchase has at most two requests, so 1st and 2nd are all we need.
+function ordinal(requestNumber: number) {
+  return requestNumber === 1 ? "1st" : "2nd";
+}
+
 function formatHours(hours: number) {
   return `${hours.toFixed(1)} h`;
 }
@@ -336,6 +345,15 @@ function RefundOutcome({ refundRequest }: { refundRequest: RefundRequestRow }) {
     );
   }
 
+  if (refundRequest.status === RefundStatus.Withdrawn) {
+    return (
+      <p className="mt-4 text-sm text-muted-foreground">
+        Withdrawn by the learner
+        {resolvedOn && ` on ${resolvedOn}`}
+      </p>
+    );
+  }
+
   return (
     <div className="mt-4 text-sm">
       <p className="text-muted-foreground">
@@ -385,7 +403,7 @@ function RefundRequestCard({
           {refundRequest.reason}
         </p>
 
-        <dl className="mt-4 grid grid-cols-3 gap-4 text-sm">
+        <dl className="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
           <div>
             <dt className="text-xs text-muted-foreground">Requested</dt>
             <dd>{new Date(refundRequest.requestedAt).toLocaleDateString()}</dd>
@@ -399,6 +417,14 @@ function RefundRequestCard({
           <div>
             <dt className="text-xs text-muted-foreground">Hours watched</dt>
             <dd>{formatHours(refundRequest.hoursWatched)}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted-foreground">Request</dt>
+            <dd>
+              {refundRequest.final
+                ? `${ordinal(refundRequest.requestNumber)} (final)`
+                : ordinal(refundRequest.requestNumber)}
+            </dd>
           </div>
         </dl>
 

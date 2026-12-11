@@ -58,6 +58,11 @@ const refusals: Record<RefundRefusal, { message: string; status: number }> = {
     message: "You have watched too much of this course to get a refund.",
     status: 403,
   },
+  requests_used: {
+    message:
+      "You have already used both refund requests for this purchase.",
+    status: 403,
+  },
 };
 
 function refuse(reason: RefundRefusal): never {

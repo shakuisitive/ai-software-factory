@@ -1,4 +1,13 @@
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { db } from "~/db";
 import {
@@ -30,7 +39,14 @@ export type RefundRefusal =
   | "claimed_seat"
   | "window_closed"
   | "completed_too_much"
-  | "watched_too_much";
+  | "watched_too_much"
+  | "requests_used";
+
+/**
+ * A Purchase gets at most two Refund requests. Only the first can be
+ * withdrawn; the second is final.
+ */
+export const MAX_REFUND_REQUESTS_PER_PURCHASE = 2;
 
 type Purchase = typeof purchases.$inferSelect;
 
@@ -39,6 +55,8 @@ export type RefundEligibility =
       eligible: true;
       purchase: Purchase;
       amount: number;
+      /** This would be the purchase's last request, which can't be withdrawn. */
+      final: boolean;
       /** The last calendar day a request is accepted, as YYYY-MM-DD. */
       lastDayInWindow: string;
     }
@@ -63,12 +81,39 @@ function hasRefundRequestWithStatus(purchaseId: number, status: RefundStatus) {
 }
 
 /**
- * Whether the learner has a Pending refund request on any purchase of this
- * course. The course is locked for them while it is pending.
+ * Which Refund request on its purchase this one is: 1 for the first, 2 for
+ * the second (final) one. Counted up to and including this request.
  */
-export function hasPendingRefundRequest(userId: number, courseId: number) {
+function getRequestNumber(purchaseId: number, refundId: number) {
+  const result = db
+    .select({ count: sql<number>`count(*)` })
+    .from(refunds)
+    .where(and(eq(refunds.purchaseId, purchaseId), lte(refunds.id, refundId)))
+    .get();
+  return result?.count ?? 0;
+}
+
+function countRequests(purchaseId: number) {
+  const result = db
+    .select({ count: sql<number>`count(*)` })
+    .from(refunds)
+    .where(eq(refunds.purchaseId, purchaseId))
+    .get();
+  return result?.count ?? 0;
+}
+
+function isFinalRequest(requestNumber: number) {
+  return requestNumber >= MAX_REFUND_REQUESTS_PER_PURCHASE;
+}
+
+/**
+ * The learner's Pending refund request on this course, if they have one, and
+ * whether they may still withdraw it (only a first request can be withdrawn).
+ * The course is locked for them while it is pending.
+ */
+export function findPendingRefundRequest(userId: number, courseId: number) {
   const found = db
-    .select({ id: refunds.id })
+    .select({ id: refunds.id, purchaseId: refunds.purchaseId })
     .from(refunds)
     .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
     .where(
@@ -79,7 +124,14 @@ export function hasPendingRefundRequest(userId: number, courseId: number) {
       )
     )
     .get();
-  return found !== undefined;
+  if (!found) return null;
+
+  const requestNumber = getRequestNumber(found.purchaseId, found.id);
+  return {
+    id: found.id,
+    requestNumber,
+    canWithdraw: !isFinalRequest(requestNumber),
+  };
 }
 
 // A seat that came out of a team licence, and has been claimed, belongs to
@@ -181,6 +233,11 @@ export function getRefundEligibility(
     return { eligible: false, reason: "declined" };
   }
 
+  const requestsSoFar = countRequests(purchase.id);
+  if (requestsSoFar >= MAX_REFUND_REQUESTS_PER_PURCHASE) {
+    return { eligible: false, reason: "requests_used" };
+  }
+
   if (hasClaimedSeat(purchase.id)) {
     return { eligible: false, reason: "claimed_seat" };
   }
@@ -204,6 +261,7 @@ export function getRefundEligibility(
     eligible: true,
     purchase,
     amount: getRefundedAmount(purchase),
+    final: isFinalRequest(requestsSoFar + 1),
     lastDayInWindow,
   };
 }
@@ -234,7 +292,12 @@ export function requestRefund(
     .returning()
     .get();
 
-  return { ok: true as const, refund, amount: eligibility.amount };
+  return {
+    ok: true as const,
+    refund,
+    amount: eligibility.amount,
+    final: eligibility.final,
+  };
 }
 
 export type RefundResolutionRefusal =
@@ -380,6 +443,50 @@ export function declineRefund(
   };
 }
 
+export type RefundWithdrawalRefusal =
+  | "not_found"
+  | "not_owner"
+  | "not_pending"
+  | "final";
+
+function refuseWithdrawal(reason: RefundWithdrawalRefusal) {
+  return { ok: false as const, reason };
+}
+
+/**
+ * The learner takes back their Pending refund request, making it a Withdrawn
+ * refund request. The course unlocks straight away.
+ */
+export function withdrawRefund(refundId: number, userId: number, now: Date) {
+  const found = findRefundToResolve(refundId);
+  if (!found) return refuseWithdrawal("not_found");
+  // Only the learner who owns the purchase may take the request back.
+  if (found.purchase.userId !== userId) return refuseWithdrawal("not_owner");
+  // The second request on a purchase is final and stays with the admins.
+  if (isFinalRequest(getRequestNumber(found.purchase.id, refundId))) {
+    return refuseWithdrawal("final");
+  }
+
+  // Only a row that is still pending is updated, so a withdrawal racing an
+  // admin's decision fails cleanly for whichever comes second.
+  const refund = db
+    .update(refunds)
+    .set({
+      status: RefundStatus.Withdrawn,
+      resolvedAt: now.toISOString(),
+      resolvedByUserId: userId,
+    })
+    .where(
+      and(eq(refunds.id, refundId), eq(refunds.status, RefundStatus.Requested))
+    )
+    .returning()
+    .get();
+
+  if (!refund) return refuseWithdrawal("not_pending");
+
+  return { ok: true as const, refund };
+}
+
 // Whole calendar days between two moments, in the server's local time — the
 // same days the refund window is counted in.
 function calendarDaysBetween(from: Date, to: Date) {
@@ -393,6 +500,7 @@ export const REFUND_QUEUE_STATUSES = [
   RefundStatus.Requested,
   RefundStatus.Approved,
   RefundStatus.Declined,
+  RefundStatus.Withdrawn,
 ] as const;
 
 export type RefundQueueStatus = (typeof REFUND_QUEUE_STATUSES)[number];
@@ -449,7 +557,17 @@ export function listRefunds(status: RefundQueueStatus) {
         getCourseLessonIds(purchase.courseId)
       ) / 3600,
     refundedAmount: getRefundedAmount(purchase),
+    ...getRequestPosition(purchase.id, refund.id),
   }));
+}
+
+/**
+ * Whether a request is the 1st on its purchase or the 2nd (final) one. Only a
+ * request that is not final can be withdrawn.
+ */
+export function getRequestPosition(purchaseId: number, refundId: number) {
+  const requestNumber = getRequestNumber(purchaseId, refundId);
+  return { requestNumber, final: isFinalRequest(requestNumber) };
 }
 
 /** How many Pending refund requests are waiting on an admin. */

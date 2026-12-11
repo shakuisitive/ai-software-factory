@@ -95,6 +95,28 @@ describe("getAccess", () => {
     });
   });
 
+  it("exposes the pending request so the lock message can offer to withdraw it", async () => {
+    const purchase = enroll();
+    askForRefund(purchase.id, schema.RefundStatus.Requested);
+
+    expect(await getAccess(request, courseId)).toMatchObject({
+      lockReason: "refund_pending",
+      pendingRefund: { canWithdraw: true },
+    });
+  });
+
+  it("unlocks the course once the refund request is withdrawn", async () => {
+    const purchase = enroll();
+    askForRefund(purchase.id, schema.RefundStatus.Withdrawn);
+
+    expect(await getAccess(request, courseId)).toMatchObject({
+      enrolled: true,
+      lockReason: null,
+      pendingRefund: null,
+      canViewContent: true,
+    });
+  });
+
   it("unlocks the course once the refund request is declined", async () => {
     const purchase = enroll();
     askForRefund(purchase.id, schema.RefundStatus.Declined);

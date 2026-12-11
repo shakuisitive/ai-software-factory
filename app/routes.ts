@@ -14,6 +14,10 @@ export default [
     route("courses/:slug/:moduleId", "routes/courses.$slug.$moduleId.tsx"),
     route("courses/:slug/purchase", "routes/courses.$slug.purchase.tsx"),
     route("courses/:slug/refund", "routes/courses.$slug.refund.ts"),
+    route(
+      "refunds/:refundId/withdraw",
+      "routes/refunds.$refundId.withdraw.ts"
+    ),
     route("courses/:slug/welcome", "routes/courses.$slug.welcome.tsx"),
     route(
       "courses/:slug/lessons/:lessonId",

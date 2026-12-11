@@ -21,8 +21,10 @@ import {
 import { AlertTriangle } from "lucide-react";
 import { data, isRouteErrorResponse, Link } from "react-router";
 import { db } from "~/db";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { formatPrice } from "~/lib/utils";
+import { getRequestPosition } from "~/lib/refunds.server";
+import { WithdrawRefundButton } from "~/components/withdraw-refund-button";
 
 const settingsSchema = z.object({
   name: z.string().trim().min(1, "Name cannot be empty."),
@@ -55,9 +57,10 @@ export async function loader({ request }: Route.LoaderArgs) {
     throw data("User not found.", { status: 404 });
   }
 
-  const refundRequests = db
+  const refundRows = db
     .select({
       id: refunds.id,
+      purchaseId: refunds.purchaseId,
       status: refunds.status,
       courseTitle: courses.title,
       courseSlug: courses.slug,
@@ -71,18 +74,17 @@ export async function loader({ request }: Route.LoaderArgs) {
     .from(refunds)
     .innerJoin(purchases, eq(refunds.purchaseId, purchases.id))
     .innerJoin(courses, eq(purchases.courseId, courses.id))
-    .where(
-      and(
-        eq(purchases.userId, currentUserId),
-        inArray(refunds.status, [
-          RefundStatus.Requested,
-          RefundStatus.Approved,
-          RefundStatus.Declined,
-        ])
-      )
-    )
+    .where(eq(purchases.userId, currentUserId))
     .orderBy(desc(refunds.requestedAt))
     .all();
+
+  // Only a first Pending refund request can be withdrawn.
+  const refundRequests = refundRows.map(({ purchaseId, ...refundRequest }) => ({
+    ...refundRequest,
+    canWithdraw:
+      refundRequest.status === RefundStatus.Requested &&
+      !getRequestPosition(purchaseId, refundRequest.id).final,
+  }));
 
   return {
     user: {
@@ -251,6 +253,10 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
                     <span className="shrink-0 rounded-full bg-red-100 px-2.5 py-0.5 text-xs font-medium text-red-800 dark:bg-red-900/30 dark:text-red-300">
                       Refund declined
                     </span>
+                  ) : refundRequest.status === RefundStatus.Withdrawn ? (
+                    <span className="shrink-0 rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+                      Withdrawn
+                    </span>
                   ) : (
                     <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
                       Refund requested
@@ -273,6 +279,12 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
                       {new Date(refundRequest.resolvedAt).toLocaleDateString()}{" "}
                       · you keep the course
                     </>
+                  ) : refundRequest.status === RefundStatus.Withdrawn &&
+                    refundRequest.resolvedAt !== null ? (
+                    <>
+                      You withdrew it{" "}
+                      {new Date(refundRequest.resolvedAt).toLocaleDateString()}
+                    </>
                   ) : (
                     <>
                       {formatPrice(refundRequest.amountPaid)} · raised{" "}
@@ -291,6 +303,19 @@ export default function Settings({ loaderData }: Route.ComponentProps) {
                         {refundRequest.declineReason}
                       </p>
                     </div>
+                  )}
+                {refundRequest.canWithdraw && (
+                  <WithdrawRefundButton
+                    refundId={refundRequest.id}
+                    className="mt-3"
+                  />
+                )}
+                {refundRequest.status === RefundStatus.Requested &&
+                  !refundRequest.canWithdraw && (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      This is your final refund request, so it can&apos;t be
+                      withdrawn.
+                    </p>
                   )}
               </div>
             ))}

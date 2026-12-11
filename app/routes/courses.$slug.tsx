@@ -20,6 +20,7 @@ import { eq, and, or, sql, inArray } from "drizzle-orm";
 import { isUserEnrolled } from "~/lib/access.server";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
+import { WithdrawRefundButton } from "~/components/withdraw-refund-button";
 import { Skeleton } from "~/components/ui/skeleton";
 import {
   Tabs,
@@ -47,7 +48,10 @@ import { formatDuration, formatPrice } from "~/lib/utils";
 import { renderMarkdown } from "~/lib/markdown.server";
 import { resolveCountry } from "~/lib/country.server";
 import { calculatePppPrice, getCountryTierInfo } from "~/lib/ppp";
-import { getRefundEligibility } from "~/lib/refunds.server";
+import {
+  findPendingRefundRequest,
+  getRefundEligibility,
+} from "~/lib/refunds.server";
 import { parseFormData } from "~/lib/validation";
 import { MAX_RATING, MIN_RATING } from "~/lib/ratings";
 import { StarRating, StarRatingInput } from "~/components/star-rating";
@@ -361,7 +365,14 @@ function rateCourse(userId: number, courseId: number, rating: number) {
 function getRefundOffer(userId: number, courseId: number) {
   const eligibility = getRefundEligibility(userId, courseId, new Date());
   if (!eligibility.eligible) {
-    if (eligibility.reason === "pending") return { kind: "pending" as const };
+    if (eligibility.reason === "pending") {
+      const pending = findPendingRefundRequest(userId, courseId);
+      return {
+        kind: "pending" as const,
+        refundId: pending?.id ?? null,
+        canWithdraw: pending?.canWithdraw ?? false,
+      };
+    }
     if (eligibility.reason === "declined") return { kind: "declined" as const };
     return null;
   }
@@ -369,6 +380,7 @@ function getRefundOffer(userId: number, courseId: number) {
   return {
     kind: "available" as const,
     amount: eligibility.amount,
+    final: eligibility.final,
     lastDayInWindow: eligibility.lastDayInWindow,
   };
 }
@@ -768,7 +780,13 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
                       style={{ width: `${progress}%` }}
                     />
                   </div>
-                  {refundOffer?.kind === "pending" && <RefundUnderReview />}
+                  {refundOffer?.kind === "pending" && (
+                    <RefundUnderReview
+                      withdrawableRefundId={
+                        refundOffer.canWithdraw ? refundOffer.refundId : null
+                      }
+                    />
+                  )}
                   {refundOffer?.kind !== "pending" &&
                     course.modules.length > 0 &&
                     (() => {
@@ -798,6 +816,7 @@ export default function CourseDetail({ loaderData }: Route.ComponentProps) {
                     <RequestRefund
                       slug={course.slug}
                       amount={refundOffer.amount}
+                      final={refundOffer.final}
                     />
                   )}
                   {refundOffer?.kind === "declined" && <RefundDeclined />}
@@ -872,14 +891,31 @@ function RateCourse({ userRating }: { userRating: number | null }) {
   );
 }
 
-function RefundUnderReview() {
+function RefundUnderReview({
+  withdrawableRefundId,
+}: {
+  /** Set when the learner may still withdraw it (only a first request). */
+  withdrawableRefundId: number | null;
+}) {
   return (
     <div className="flex gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
       <Lock className="mt-0.5 size-4 shrink-0 text-amber-600" />
-      <p>
-        Your refund request is under review. The course is locked while we
-        review it.
-      </p>
+      <div>
+        <p>
+          Your refund request is under review. The course is locked while we
+          review it.
+        </p>
+        {withdrawableRefundId !== null ? (
+          <WithdrawRefundButton
+            refundId={withdrawableRefundId}
+            className="mt-2"
+          />
+        ) : (
+          <p className="mt-1 text-xs text-muted-foreground">
+            This is your final refund request, so it can&apos;t be withdrawn.
+          </p>
+        )}
+      </div>
     </div>
   );
 }
@@ -897,7 +933,16 @@ function RefundDeclined() {
   );
 }
 
-function RequestRefund({ slug, amount }: { slug: string; amount: number }) {
+function RequestRefund({
+  slug,
+  amount,
+  final,
+}: {
+  slug: string;
+  amount: number;
+  /** The purchase's second request: it can't be withdrawn once sent. */
+  final: boolean;
+}) {
   const fetcher = useFetcher<{ errors?: Record<string, string> }>();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const isSubmitting = fetcher.state !== "idle";
@@ -931,6 +976,12 @@ function RequestRefund({ slug, amount }: { slug: string; amount: number }) {
         We will send {formatPrice(amount)} back to the card you paid with, once
         someone has read your note.
       </p>
+      {final && (
+        <p className="mb-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
+          This is your final refund request for this purchase. Once you send
+          it, you can&apos;t withdraw it.
+        </p>
+      )}
       <fetcher.Form
         method="post"
         action={`/courses/${slug}/refund`}

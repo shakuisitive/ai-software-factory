@@ -30,6 +30,7 @@ import {
 } from "~/db/schema";
 import { and, asc, desc, eq, or, sql } from "drizzle-orm";
 import { Button } from "~/components/ui/button";
+import { WithdrawRefundButton } from "~/components/withdraw-refund-button";
 import { Card, CardContent } from "~/components/ui/card";
 import {
   AlertTriangle,
@@ -866,6 +867,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     watchProgress,
     lessonProgressMap,
     lockReason,
+    pendingRefund: access.pendingRefund,
     pppBlockedCountry,
     pppPurchaseCountry,
     comments,
@@ -1037,6 +1039,7 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
     watchProgress,
     lessonProgressMap,
     lockReason,
+    pendingRefund,
     pppBlockedCountry,
     pppPurchaseCountry,
     comments,
@@ -1078,6 +1081,15 @@ export default function LessonViewer({ loaderData }: Route.ComponentProps) {
             You&apos;ve asked for a refund on this course, so it&apos;s locked
             while we review it.
           </p>
+          {pendingRefund?.canWithdraw && (
+            <div className="mb-4">
+              <p className="mb-2 text-sm text-muted-foreground">
+                Changed your mind? Withdraw the request to unlock the course
+                straight away.
+              </p>
+              <WithdrawRefundButton refundId={pendingRefund.id} />
+            </div>
+          )}
           <Link to={`/courses/${course.slug}`}>
             <Button variant="outline">Back to Course</Button>
           </Link>

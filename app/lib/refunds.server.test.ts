@@ -16,7 +16,9 @@ import {
   approveRefund,
   countPendingRefunds,
   declineRefund,
+  findPendingRefundRequest,
   listRefunds,
+  withdrawRefund,
   getRefundEligibility,
   requestRefund,
 } from "./refunds.server";
@@ -404,6 +406,120 @@ describe("declineRefund", () => {
   });
 });
 
+describe("withdrawRefund", () => {
+  it("withdraws the learner's first pending request, which ends the pending state", () => {
+    const refund = pendingRequest();
+
+    const result = withdrawRefund(refund.id, learnerId, at(2026, 2, 6));
+
+    expect(result).toMatchObject({
+      ok: true,
+      refund: { id: refund.id, status: RefundStatus.Withdrawn },
+    });
+    expect(findPendingRefundRequest(learnerId, courseId)).toBeNull();
+  });
+
+  it("refuses a learner withdrawing someone else's request", () => {
+    const refund = pendingRequest();
+    const otherId = testDb
+      .insert(schema.users)
+      .values({
+        name: "Other",
+        email: "other@example.com",
+        role: schema.UserRole.Student,
+      })
+      .returning()
+      .get().id;
+
+    expect(withdrawRefund(refund.id, otherId, at(2026, 2, 6))).toEqual({
+      ok: false,
+      reason: "not_owner",
+    });
+    expect(findPendingRefundRequest(learnerId, courseId)).toMatchObject({
+      id: refund.id,
+    });
+  });
+
+  it("lets the learner request again, and marks the second request final", () => {
+    const first = pendingRequest();
+    withdrawRefund(first.id, learnerId, at(2026, 2, 6));
+
+    expect(
+      getRefundEligibility(learnerId, courseId, at(2026, 2, 7))
+    ).toMatchObject({ eligible: true, final: true });
+
+    const second = requestRefund(
+      learnerId,
+      courseId,
+      "Changed my mind again.",
+      at(2026, 2, 7)
+    );
+    expect(second).toMatchObject({ ok: true, final: true });
+    expect(findPendingRefundRequest(learnerId, courseId)).toMatchObject({
+      canWithdraw: false,
+    });
+  });
+
+  it("refuses withdrawing a final request, and a third request", () => {
+    const first = pendingRequest();
+    withdrawRefund(first.id, learnerId, at(2026, 2, 6));
+    const second = requestRefund(learnerId, courseId, "Again.", at(2026, 2, 7));
+    if (!second.ok) throw new Error(`setup failed: ${second.reason}`);
+
+    expect(withdrawRefund(second.refund.id, learnerId, at(2026, 2, 8))).toEqual(
+      { ok: false, reason: "final" }
+    );
+    expect(findPendingRefundRequest(learnerId, courseId)).not.toBeNull();
+
+    // Even if the final request were somehow gone, a third is never allowed.
+    testDb
+      .update(schema.refunds)
+      .set({ status: RefundStatus.Withdrawn })
+      .where(eq(schema.refunds.id, second.refund.id))
+      .run();
+    expect(
+      requestRefund(learnerId, courseId, "Third time.", at(2026, 2, 8))
+    ).toEqual({ ok: false, reason: "requests_used" });
+  });
+
+  it("offers a first request as not final, and its pending request as withdrawable", () => {
+    buyCourse();
+    expect(
+      getRefundEligibility(learnerId, courseId, at(2026, 2, 5))
+    ).toMatchObject({ eligible: true, final: false });
+
+    requestRefund(learnerId, courseId, "Not for me.", at(2026, 2, 5));
+    expect(findPendingRefundRequest(learnerId, courseId)).toMatchObject({
+      canWithdraw: true,
+    });
+  });
+
+  it("refuses a request an admin has already resolved", () => {
+    const adminId = createAdmin();
+    const refund = pendingRequest();
+    approveRefund(refund.id, adminId, at(2026, 2, 6));
+
+    expect(withdrawRefund(refund.id, learnerId, at(2026, 2, 6))).toEqual({
+      ok: false,
+      reason: "not_pending",
+    });
+  });
+
+  it("tells an admin resolving after the withdrawal that it is no longer pending", () => {
+    const adminId = createAdmin();
+    const refund = pendingRequest();
+    withdrawRefund(refund.id, learnerId, at(2026, 2, 6));
+
+    expect(approveRefund(refund.id, adminId, at(2026, 2, 6))).toEqual({
+      ok: false,
+      reason: "not_pending",
+    });
+    expect(
+      declineRefund(refund.id, adminId, "Too late.", at(2026, 2, 6))
+    ).toEqual({ ok: false, reason: "not_pending" });
+  });
+});
+
 describe("refund queue", () => {
   function otherLearnerRequest(email: string, requestedAt: Date) {
     const otherId = testDb
@@ -491,6 +607,26 @@ describe("refund queue", () => {
       hoursWatched: 1.5,
       refundedAmount: 4000,
     });
+  });
+
+  it("shows whether each request is the first or the second (final), and lists withdrawn ones", () => {
+    const first = pendingRequest();
+    withdrawRefund(first.id, learnerId, at(2026, 2, 6));
+    requestRefund(learnerId, courseId, "Again.", at(2026, 2, 7));
+    otherLearnerRequest("early@example.com", at(2026, 2, 3));
+
+    expect(listRefunds(RefundStatus.Requested)).toMatchObject([
+      { learnerEmail: "early@example.com", requestNumber: 1, final: false },
+      { learnerEmail: "test@example.com", requestNumber: 2, final: true },
+    ]);
+    expect(listRefunds(RefundStatus.Withdrawn)).toMatchObject([
+      {
+        id: first.id,
+        status: RefundStatus.Withdrawn,
+        requestNumber: 1,
+        resolvedAt: at(2026, 2, 6).toISOString(),
+      },
+    ]);
   });
 
   it("leaves resolved requests out of the queue and the pending count", () => {

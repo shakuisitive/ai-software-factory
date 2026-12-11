@@ -11,7 +11,7 @@ import {
 import { getCurrentUserId } from "~/lib/session";
 import { resolveCountry } from "~/lib/country.server";
 import { checkPppAccess } from "~/lib/ppp";
-import { hasPendingRefundRequest } from "~/lib/refunds.server";
+import { findPendingRefundRequest } from "~/lib/refunds.server";
 
 function getUserById(id: number) {
   return db.select().from(users).where(eq(users.id, id)).get();
@@ -79,6 +79,11 @@ export type Access = {
   /** Set when an enrolled learner is locked out. Never set for staff. */
   lockReason: LockReason | null;
   /**
+   * The learner's Pending refund request behind a `refund_pending` lock, and
+   * whether they may withdraw it. Never set for staff.
+   */
+  pendingRefund: ReturnType<typeof findPendingRefundRequest>;
+  /**
    * May they read the course's content (lesson bodies, comments)?
    * Staff always can. Students need an enrollment that isn't locked.
    */
@@ -96,6 +101,7 @@ const SIGNED_OUT: Access = {
   pppBlockedCountry: null,
   pppPurchaseCountry: null,
   lockReason: null,
+  pendingRefund: null,
   canViewContent: false,
 };
 
@@ -134,9 +140,11 @@ export async function getAccess(
   }
 
   // Staff are never locked out of a course they speak for.
+  const pendingRefund =
+    enrolled && !isStaff ? findPendingRefundRequest(userId, courseId) : null;
   let lockReason: LockReason | null = null;
   if (enrolled && !isStaff) {
-    if (hasPendingRefundRequest(userId, courseId)) {
+    if (pendingRefund) {
       lockReason = "refund_pending";
     } else if (ppp.blocked) {
       lockReason = "ppp_blocked";
@@ -154,6 +162,7 @@ export async function getAccess(
     pppBlockedCountry: ppp.blockedCountry,
     pppPurchaseCountry: ppp.purchaseCountry,
     lockReason,
+    pendingRefund,
     canViewContent: isStaff || (enrolled && lockReason === null),
   };
 }
